@@ -7,6 +7,9 @@ import '../../../../core/models/invoice_data.dart';
 
 // TODO: الانتقال لـ ESC/POS مباشر (esc_pos_printer) لاحقًا لو احتجنا تحكم أدق في طابعات حرارية معينة أو فتح درج الكاش تلقائيًا.
 
+// الرقم الضريبي لدايت كنج
+const String _vatNumber = '312147386800003';
+
 /// يبني ملف PDF من بيانات الفاتورة بعرض إيصال حراري 80مم
 Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
   final pdf = pw.Document();
@@ -25,9 +28,17 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
   final timeStr =
       '${data.dateTime.hour.toString().padLeft(2, '0')}:${data.dateTime.minute.toString().padLeft(2, '0')}';
 
+  // حجم الورق: رول 80مم مع هوامش صغيرة (4mm يسار/يمين) لتفادي القص
+  final pageFormat = PdfPageFormat.roll80.copyWith(
+    marginLeft: 4 * PdfPageFormat.mm,
+    marginRight: 4 * PdfPageFormat.mm,
+    marginTop: 4 * PdfPageFormat.mm,
+    marginBottom: 4 * PdfPageFormat.mm,
+  );
+
   pdf.addPage(
     pw.Page(
-      pageFormat: PdfPageFormat.roll80,
+      pageFormat: pageFormat,
       textDirection: pw.TextDirection.rtl,
       build: (context) {
         return pw.Column(
@@ -40,6 +51,13 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
               child: pw.Text(
                 data.companyName,
                 style: pw.TextStyle(font: boldFont, fontSize: 18),
+              ),
+            ),
+            pw.SizedBox(height: 4),
+            pw.Center(
+              child: pw.Text(
+                'الرقم الضريبي: $_vatNumber',
+                style: pw.TextStyle(font: font, fontSize: 8),
               ),
             ),
             pw.SizedBox(height: 8),

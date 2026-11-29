@@ -6,6 +6,9 @@ import 'package:printing/printing.dart';
 
 import '../../../core/local_db.dart';
 
+// الرقم الضريبي
+const String _vatNumber = '312147386800003';
+
 // ── نموذج تقرير الإقفال ───────────────────────────────────────────────────────
 
 class ShiftCloseReportData {
@@ -58,22 +61,39 @@ Future<Uint8List> buildShiftClosePdf(ShiftCloseReportData data) async {
   String fmt(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
+  // حجم الورق: عرض رول 80مم مع ارتفاع A4 محدد (MultiPage يرفض infinity)
+  final pageFormat = PdfPageFormat(
+    80 * PdfPageFormat.mm,
+    PdfPageFormat.a4.height,
+    marginLeft: 4 * PdfPageFormat.mm,
+    marginRight: 4 * PdfPageFormat.mm,
+    marginTop: 4 * PdfPageFormat.mm,
+    marginBottom: 4 * PdfPageFormat.mm,
+  );
+
   pdf.addPage(
     pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
+      pageFormat: pageFormat,
       textDirection: pw.TextDirection.rtl,
       build: (context) => [
         // ── ترويسة ───────────────────────────────────────────────────────────
         pw.Center(
           child: pw.Text(
             'دايت كنج',
-            style: pw.TextStyle(font: boldFont, fontSize: 22),
+            style: pw.TextStyle(font: boldFont, fontSize: 16),
           ),
         ),
         pw.Center(
           child: pw.Text(
+            'الرقم الضريبي: $_vatNumber',
+            style: pw.TextStyle(font: font, fontSize: 8),
+          ),
+        ),
+        pw.SizedBox(height: 4),
+        pw.Center(
+          child: pw.Text(
             'تقرير إقفال الوردية',
-            style: pw.TextStyle(font: boldFont, fontSize: 16),
+            style: pw.TextStyle(font: boldFont, fontSize: 12),
           ),
         ),
         pw.SizedBox(height: 8),
@@ -129,8 +149,8 @@ Future<Uint8List> buildShiftClosePdf(ShiftCloseReportData data) async {
               total.toStringAsFixed(2),
             ];
           }).toList(),
-          headerStyle: pw.TextStyle(font: boldFont, fontSize: 8),
-          cellStyle: pw.TextStyle(font: font, fontSize: 8),
+          headerStyle: pw.TextStyle(font: boldFont, fontSize: 7),
+          cellStyle: pw.TextStyle(font: font, fontSize: 7),
           border: pw.TableBorder.all(width: 0.5),
           cellAlignment: pw.Alignment.centerRight,
           columnWidths: {
@@ -166,7 +186,7 @@ Future<Uint8List> buildShiftClosePdf(ShiftCloseReportData data) async {
           boldFont,
         ),
         _infoRow(
-          'إجمالي:',
+          'إجمالي الشبكة:',
           '${data.totalVisa.toStringAsFixed(2)} ر.س',
           font,
           boldFont,
@@ -248,8 +268,8 @@ pw.Widget _infoRow(String label, String value, pw.Font font, pw.Font boldFont) {
     child: pw.Row(
       mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
       children: [
-        pw.Text(label, style: pw.TextStyle(font: boldFont, fontSize: 10)),
-        pw.Text(value, style: pw.TextStyle(font: font, fontSize: 10)),
+        pw.Text(label, style: pw.TextStyle(font: boldFont, fontSize: 9)),
+        pw.Text(value, style: pw.TextStyle(font: font, fontSize: 9)),
       ],
     ),
   );

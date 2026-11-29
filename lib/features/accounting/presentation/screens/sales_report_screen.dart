@@ -1582,7 +1582,16 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
           final s = _detail[i];
           final total = (s['total'] as num?)?.toDouble() ?? 0;
           final soldAt = DateTime.tryParse(s['sold_at'] as String? ?? '');
-          final method = s['payment_method'] as String? ?? '';
+          final method = s['payment_method']?.toString() ?? '';
+          final branchName =
+              (s['branch_name'] as String?)?.trim().isNotEmpty == true
+              ? s['branch_name'] as String
+              : 'فرع غير محدد';
+          final timeStr = soldAt != null
+              ? DateFormat('dd/MM/yyyy HH:mm').format(soldAt.toLocal())
+              : '—';
+          final invoiceNum = s['invoice_number'] as String? ?? '—';
+          final cashierName = (s['cashier_name'] as String?)?.trim() ?? '';
           return Material(
             color: Colors.transparent,
             child: ListTile(
@@ -1591,12 +1600,15 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
               onTap: () => _showInvoiceDialog(s),
               title: Row(
                 children: [
-                  Text(
-                    s['invoice_number'] as String? ?? '—',
-                    style: GoogleFonts.spaceGrotesk(
-                      fontSize: 13,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      '$branchName — $timeStr',
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.ibmPlexSansArabic(
+                        fontSize: 13,
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -1617,7 +1629,7 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
                       ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   const Tooltip(
                     message: 'انقر لعرض محتويات الفاتورة',
                     child: Icon(
@@ -1629,10 +1641,12 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
                 ],
               ),
               subtitle: Text(
-                '${s['branch_name'] ?? ''} — ${s['cashier_name'] ?? ''}${soldAt != null ? ' — ${DateFormat('dd/MM/yyyy HH:mm').format(soldAt.toLocal())}' : ''}',
-                style: GoogleFonts.ibmPlexSansArabic(
-                  fontSize: 11,
-                  color: const Color(0xFF8A92A3),
+                cashierName.isNotEmpty
+                    ? '$invoiceNum • $cashierName'
+                    : invoiceNum,
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 10.5,
+                  color: const Color(0xFF636E7E),
                 ),
               ),
               trailing: Text(
@@ -2125,15 +2139,34 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
     );
   }
 
-  Color _methodColor(String m) => switch (m) {
-    'cash' => AppColors.tertiary,
-    'card' => const Color(0xFF60A0FF),
-    _ => const Color(0xFFFFAA00),
-  };
+  bool _isCashMethod(String m) {
+    final lower = m.trim().toLowerCase();
+    return lower.contains('cash') ||
+        lower.contains('كاش') ||
+        lower.contains('نقد');
+  }
 
-  String _methodLabel(String m) => switch (m) {
-    'cash' => 'كاش',
-    'card' => 'شبكة',
-    _ => 'أخرى',
-  };
+  bool _isCardMethod(String m) {
+    final lower = m.trim().toLowerCase();
+    return lower.contains('card') ||
+        lower.contains('visa') ||
+        lower.contains('mada') ||
+        lower.contains('شبك') ||
+        lower.contains('مدى') ||
+        lower.contains('فيزا') ||
+        lower.contains('pos');
+  }
+
+  Color _methodColor(String m) {
+    if (_isCashMethod(m)) return AppColors.tertiary;
+    if (_isCardMethod(m)) return const Color(0xFF60A0FF);
+    return const Color(0xFFFFAA00);
+  }
+
+  String _methodLabel(String m) {
+    if (_isCashMethod(m)) return 'كاش';
+    if (_isCardMethod(m)) return 'شبكة';
+    final trimmed = m.trim();
+    return trimmed.isNotEmpty ? trimmed : 'أخرى';
+  }
 }

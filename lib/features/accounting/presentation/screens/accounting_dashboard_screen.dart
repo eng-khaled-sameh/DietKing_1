@@ -89,8 +89,9 @@ class _AccountingDashboardScreenState
   double get _profit   => _revenue - _expenses;
   double get _margin   => _revenue > 0 ? (_profit / _revenue * 100) : 0;
 
-  int get _deficitCount =>
-      _todayClosings.where((c) => (c['difference'] as num?)?.toDouble() != 0).length;
+  int get _deficitCount => _todayClosings
+      .where((c) => ((c['difference'] as num?)?.toDouble() ?? 0) < -0.01)
+      .length;
   int get _pendingOrders =>
       _pendingAlerts.where((a) => a['type'] == 'pending_order').length;
   int get _cashDiffs =>
@@ -521,7 +522,7 @@ class _ClosingsPanel extends StatelessWidget {
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
                         color: const Color(0xFFFF6B6B).withAlpha(40))),
-                child: Text('$deficitCount وردية',
+                child: Text('$deficitCount عجز',
                     style: GoogleFonts.ibmPlexSansArabic(
                         fontSize: 11, color: const Color(0xFFFF6B6B))),
               ),
@@ -572,7 +573,26 @@ class _ClosingsPanel extends StatelessWidget {
                   ...closings.take(8).map((c) {
                     final diff =
                         (c['difference'] as num?)?.toDouble() ?? 0;
-                    final hasDiff = diff.abs() > 0.01;
+                    final isDeficit = diff < -0.01;
+                    final isSurplus = diff > 0.01;
+                    final diffColor = isDeficit
+                        ? const Color(0xFFFF6B6B)
+                        : isSurplus
+                            ? AppColors.tertiary
+                            : const Color(0xFF8A92A3);
+                    final statusColor = isDeficit
+                        ? const Color(0xFFFF6B6B)
+                        : AppColors.tertiary;
+                    final statusLabel = isDeficit
+                        ? 'عجز'
+                        : isSurplus
+                            ? 'فائض'
+                            : 'مطابق';
+                    final diffText = isDeficit
+                        ? '- ${moneyFmt.format(diff.abs())}'
+                        : isSurplus
+                            ? '+ ${moneyFmt.format(diff)}'
+                            : '0.00';
                     return TableRow(
                       decoration: const BoxDecoration(
                           border: Border(
@@ -614,15 +634,11 @@ class _ClosingsPanel extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 10),
                           child: Text(
-                            hasDiff
-                                ? moneyFmt.format(diff.abs())
-                                : '0.00',
+                            diffText,
                             style: GoogleFonts.spaceGrotesk(
                                 fontSize: 12,
-                                color: hasDiff
-                                    ? const Color(0xFFFF6B6B)
-                                    : const Color(0xFF8A92A3),
-                                fontWeight: hasDiff
+                                color: diffColor,
+                                fontWeight: (isDeficit || isSurplus)
                                     ? FontWeight.w700
                                     : FontWeight.normal),
                           ),
@@ -634,18 +650,14 @@ class _ClosingsPanel extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 3),
                             decoration: BoxDecoration(
-                              color: hasDiff
-                                  ? const Color(0xFFFF6B6B).withAlpha(20)
-                                  : AppColors.tertiary.withAlpha(20),
+                              color: statusColor.withAlpha(20),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              hasDiff ? 'فرق' : 'مطابق',
+                              statusLabel,
                               style: GoogleFonts.ibmPlexSansArabic(
                                   fontSize: 10,
-                                  color: hasDiff
-                                      ? const Color(0xFFFF6B6B)
-                                      : AppColors.tertiary),
+                                  color: statusColor),
                             ),
                           ),
                         ),
