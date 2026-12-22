@@ -121,6 +121,15 @@ class ExpensesExcelExportService {
       final isCash = m.contains('cash') || m.contains('كاش') || m.contains('نقد');
       final isCard = m.contains('card') || m.contains('visa') || m.contains('شبك') || m.contains('مدى') || m.contains('pos') || m.contains('بنك') || m.contains('bank');
 
+      if (st == 'approved' || st == 'posted') {
+        approvedCount++;
+      } else if (st == 'rejected') {
+        rejectedCount++;
+        continue; // استثناء المرفوضة من الإجماليات المالية مع إبقائها في الجدول التفصيلي
+      } else {
+        pendingCount++;
+      }
+
       sumTotal += t;
       sumSubtotal += sub;
       sumVat += v;
@@ -129,14 +138,6 @@ class ExpensesExcelExportService {
         sumCash += t;
       } else if (isCard) {
         sumCard += t;
-      }
-
-      if (st == 'approved' || st == 'posted') {
-        approvedCount++;
-      } else if (st == 'rejected') {
-        rejectedCount++;
-      } else {
-        pendingCount++;
       }
     }
 

@@ -12,7 +12,11 @@ class InvoiceData {
   // TODO: bind to real discount logic
   final double vatAmount; // من نفس منطق order_totals_breakdown (15% مشمولة)
   final double grandTotal;
-  final String? paymentMethod; // طريقة الدفع (كاش/شبكة)
+  final String? paymentMethod; // طريقة الدفع (كاش / شبكة / كاش + شبكة)
+  final double? cashAmount; // المبلغ المدفوع كاش (عند التجزئة أو الكاش)
+  final double? cardAmount; // المبلغ المدفوع شبكة (عند التجزئة أو الشبكة)
+  final double? paidAmount; // المبلغ المستلم من العميل (في حالة الكاش)
+  final double? changeAmount; // الباقي للعميل (paidAmount - grandTotal)
 
   const InvoiceData({
     required this.companyName,
@@ -26,6 +30,10 @@ class InvoiceData {
     required this.vatAmount,
     required this.grandTotal,
     this.paymentMethod,
+    this.cashAmount,
+    this.cardAmount,
+    this.paidAmount,
+    this.changeAmount,
   });
 
   InvoiceData copyWith({
@@ -40,6 +48,10 @@ class InvoiceData {
     double? vatAmount,
     double? grandTotal,
     String? paymentMethod,
+    double? cashAmount,
+    double? cardAmount,
+    double? paidAmount,
+    double? changeAmount,
   }) {
     return InvoiceData(
       companyName: companyName ?? this.companyName,
@@ -53,6 +65,10 @@ class InvoiceData {
       vatAmount: vatAmount ?? this.vatAmount,
       grandTotal: grandTotal ?? this.grandTotal,
       paymentMethod: paymentMethod ?? this.paymentMethod,
+      cashAmount: cashAmount ?? this.cashAmount,
+      cardAmount: cardAmount ?? this.cardAmount,
+      paidAmount: paidAmount ?? this.paidAmount,
+      changeAmount: changeAmount ?? this.changeAmount,
     );
   }
 }

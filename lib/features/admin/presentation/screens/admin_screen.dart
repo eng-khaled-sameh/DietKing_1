@@ -3,10 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:my_desktop_app/data/inventory/models/inventory_category.dart';
-import 'package:printing/printing.dart';
 import '../../../../core/local_db.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_dimens.dart';
+import '../../../../core/utils/direct_print_helper.dart';
+import '../../../../core/utils/payment_helper.dart';
 import '../../../../core/widgets/pos_status_footer.dart';
 import '../../../../cubits/admin_access/admin_access_cubit.dart';
 import '../../../../cubits/admin_access/admin_access_state.dart';
@@ -427,17 +428,23 @@ class _ShiftCloseSectionState extends State<_ShiftCloseSection> {
   double get _totalSales =>
       _sessionInvoices.fold(0.0, (s, r) => s + (r.total ?? 0.0));
 
-  double get _totalCash => _sessionInvoices
-      .where((r) => r.paymentMethod == 'كاش')
-      .fold(0.0, (s, r) => s + (r.total ?? 0.0));
+  double get _totalCash => _sessionInvoices.fold(
+    0.0,
+    (s, r) => s + PaymentHelper.extractRecordCash(r),
+  );
 
-  double get _totalVisa => _sessionInvoices
-      .where((r) => r.paymentMethod == 'شبكة')
-      .fold(0.0, (s, r) => s + (r.total ?? 0.0));
+  double get _totalVisa => _sessionInvoices.fold(
+    0.0,
+    (s, r) => s + PaymentHelper.extractRecordCard(r),
+  );
 
-  double get totalOther => _sessionInvoices
-      .where((r) => r.paymentMethod != 'كاش' && r.paymentMethod != 'شبكة')
-      .fold(0.0, (s, r) => s + (r.total ?? 0.0));
+  double get totalOther => _sessionInvoices.fold(0.0, (s, r) {
+    final tot = r.total ?? 0.0;
+    final accounted =
+        PaymentHelper.extractRecordCash(r) + PaymentHelper.extractRecordCard(r);
+    final rem = tot - accounted;
+    return s + (rem > 0.01 ? rem : 0.0);
+  });
 
   double get _totalDiscount => _sessionInvoices.fold(0.0, (s, r) {
     final d = (r.payload['discount_amount'] as num?)?.toDouble() ?? 0.0;
@@ -602,28 +609,11 @@ class _ShiftCloseSectionState extends State<_ShiftCloseSection> {
 
         try {
           final pdfBytes = await buildShiftClosePdf(reportData);
-          final printers = await Printing.listPrinters();
-          Printer? targetPrinter;
-          try {
-            targetPrinter = printers.firstWhere((p) => p.isDefault);
-          } catch (e) {
-            if (printers.isNotEmpty) {
-              targetPrinter = printers.first;
-            }
-          }
-
-          if (targetPrinter != null) {
-            await Printing.directPrintPdf(
-              printer: targetPrinter,
-              onLayout: (format) async => pdfBytes,
-              name: 'DietKing_ShiftClose_${session.sessionId.substring(0, 8)}',
-            );
-          } else {
-            await Printing.layoutPdf(
-              onLayout: (format) async => pdfBytes,
-              name: 'DietKing_ShiftClose_${session.sessionId.substring(0, 8)}',
-            );
-          }
+          await DirectPrintHelper.printPdf(
+            pdfBytes: pdfBytes,
+            documentName: 'DietKing_ShiftClose_${session.sessionId.substring(0, 8)}',
+            format: DirectPrintHelper.thermalRoll80,
+          );
         } catch (printErr) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(

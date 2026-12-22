@@ -16,6 +16,10 @@ class SaleDraft extends Equatable {
   // ── حقول المزامنة المضافة ──────────────────────────────────────────────────
   final String? sessionId; // session_id من SessionCubit
   final String? soldAt; // ISO8601 UTC وقت الفاتورة
+  final double? cashAmount;
+  final double? cardAmount;
+  final double? paidAmount;
+  final double? changeAmount;
 
   const SaleDraft({
     required this.clientId,
@@ -32,6 +36,10 @@ class SaleDraft extends Equatable {
     required this.items,
     this.sessionId,
     this.soldAt,
+    this.cashAmount,
+    this.cardAmount,
+    this.paidAmount,
+    this.changeAmount,
   });
 
   Map<String, dynamic> toJson() {
@@ -48,6 +56,14 @@ class SaleDraft extends Equatable {
       'vat_rate': double.parse(vatRate.toStringAsFixed(2)),
       'vat_amount': double.parse(vatAmount.toStringAsFixed(2)),
       'total': double.parse(total.toStringAsFixed(2)),
+      if (cashAmount != null)
+        'cash_amount': double.parse(cashAmount!.toStringAsFixed(2)),
+      if (cardAmount != null)
+        'card_amount': double.parse(cardAmount!.toStringAsFixed(2)),
+      if (paidAmount != null)
+        'paid_amount': double.parse(paidAmount!.toStringAsFixed(2)),
+      if (changeAmount != null)
+        'change_amount': double.parse(changeAmount!.toStringAsFixed(2)),
       if (notes != null) 'notes': notes,
       if (sessionId != null) 'session_id': sessionId,
       if (soldAt != null) 'sold_at': soldAt,
@@ -71,6 +87,10 @@ class SaleDraft extends Equatable {
     items,
     sessionId,
     soldAt,
+    cashAmount,
+    cardAmount,
+    paidAmount,
+    changeAmount,
   ];
 }
 

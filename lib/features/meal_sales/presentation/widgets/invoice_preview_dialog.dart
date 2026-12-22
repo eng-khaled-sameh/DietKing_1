@@ -1,20 +1,24 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:printing/printing.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import '../../../../core/local_db.dart';
 import '../../../../core/models/invoice_data.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_dimens.dart';
+import '../../../../core/utils/direct_print_helper.dart';
+import '../../../../core/utils/payment_helper.dart';
 import '../../../../cubits/session/session_cubit.dart';
 import '../../../../cubits/sync/sync_cubit.dart';
 import '../cubits/cart_cubit.dart';
 import '../services/invoice_pdf_builder.dart';
 
+enum _PaymentInputMode { none, cash, split }
+
 /// Dialog معاينة الفاتورة — offline-first:
+/// يدعم الدفع كاش (مع حاسبة الباقي أو الإنهاء المباشر)، الدفع شبكة، والدفع المشترك (كاش + شبكة).
 /// عند إتمام الدفع تُحفظ الفاتورة محلياً أولاً ثم يُطبع رقمها المحلي فوراً.
-/// المزامنة مع Supabase تحدث في الخلفية عبر SyncCubit.
 class InvoicePreviewDialog extends StatefulWidget {
   final InvoiceData invoiceData;
   final CartState cartState;
@@ -34,7 +38,14 @@ class InvoicePreviewDialog extends StatefulWidget {
 }
 
 class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
+  _PaymentInputMode _mode = _PaymentInputMode.none;
+
   String? _selectedPaymentMethod;
+  double _lastCashAmount = 0.0;
+  double _lastCardAmount = 0.0;
+  double _lastPaidAmount = 0.0;
+  double _lastChangeAmount = 0.0;
+
   bool _isPrintingPdf = false;
   bool _isSaving = false;
   String? _errorMessage;
@@ -42,13 +53,173 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
   /// رقم الفاتورة المحلي المولَّد عند الحفظ
   String? _localInvoiceNumber;
 
+  final _cashPaidCtrl = TextEditingController();
+  final _cashPaidFocus = FocusNode();
+  final _splitCashCtrl = TextEditingController();
+  final _splitCardCtrl = TextEditingController();
+  final _splitCashFocus = FocusNode();
+  bool _updatingSplit = false;
+
+  static final _decimalFormatter = FilteringTextInputFormatter.allow(
+    RegExp(r'^\d*\.?\d{0,2}$'),
+  );
+
+  double get _grandTotal =>
+      double.parse(widget.cartState.grandTotal.toStringAsFixed(2));
+
+  double? get _parsedCashPaid {
+    final txt = _cashPaidCtrl.text.trim().replaceAll(',', '.');
+    if (txt.isEmpty) return null;
+    return double.tryParse(txt);
+  }
+
+  double get _parsedSplitCash {
+    final txt = _splitCashCtrl.text.trim().replaceAll(',', '.');
+    return double.tryParse(txt) ?? 0.0;
+  }
+
+  double get _parsedSplitCard {
+    final txt = _splitCardCtrl.text.trim().replaceAll(',', '.');
+    return double.tryParse(txt) ?? 0.0;
+  }
+
+  bool get _canConfirmCash {
+    if (_cashPaidCtrl.text.trim().isEmpty) return true;
+    final paid = _parsedCashPaid;
+    return paid != null && paid >= _grandTotal - 0.001;
+  }
+
+  bool get _canConfirmSplit {
+    if (_grandTotal <= 0.01) return false;
+    final c = _parsedSplitCash;
+    final k = _parsedSplitCard;
+    return c > 0.001 && k > 0.001 && ((c + k) - _grandTotal).abs() <= 0.005;
+  }
+
+  @override
+  void dispose() {
+    _cashPaidCtrl.dispose();
+    _cashPaidFocus.dispose();
+    _splitCashCtrl.dispose();
+    _splitCardCtrl.dispose();
+    _splitCashFocus.dispose();
+    super.dispose();
+  }
+
+  void _enterCashMode() {
+    setState(() {
+      _errorMessage = null;
+      _mode = _PaymentInputMode.cash;
+      _cashPaidCtrl.clear();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _cashPaidFocus.requestFocus();
+    });
+  }
+
+  void _enterSplitMode({double? initialCash}) {
+    if (_grandTotal <= 0.01) return;
+    final c = initialCash != null
+        ? double.parse(initialCash.clamp(0.0, _grandTotal).toStringAsFixed(2))
+        : double.parse((_grandTotal / 2).toStringAsFixed(2));
+    final k = double.parse((_grandTotal - c).clamp(0.0, _grandTotal).toStringAsFixed(2));
+    setState(() {
+      _errorMessage = null;
+      _mode = _PaymentInputMode.split;
+      _updatingSplit = true;
+      _splitCashCtrl.text = initialCash != null ? c.toStringAsFixed(2) : '';
+      _splitCardCtrl.text = initialCash != null ? k.toStringAsFixed(2) : '';
+      _updatingSplit = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _splitCashFocus.requestFocus();
+    });
+  }
+
+  void _onSplitCashChanged(String raw) {
+    if (_updatingSplit) return;
+    _updatingSplit = true;
+    final val = double.tryParse(raw.trim().replaceAll(',', '.'));
+    if (raw.trim().isEmpty) {
+      _splitCardCtrl.clear();
+    } else if (val != null) {
+      final rem = double.parse((_grandTotal - val).clamp(0.0, _grandTotal).toStringAsFixed(2));
+      _splitCardCtrl.text = rem.toStringAsFixed(2);
+    }
+    _updatingSplit = false;
+    setState(() {});
+  }
+
+  void _onSplitCardChanged(String raw) {
+    if (_updatingSplit) return;
+    _updatingSplit = true;
+    final val = double.tryParse(raw.trim().replaceAll(',', '.'));
+    if (raw.trim().isEmpty) {
+      _splitCashCtrl.clear();
+    } else if (val != null) {
+      final rem = double.parse((_grandTotal - val).clamp(0.0, _grandTotal).toStringAsFixed(2));
+      _splitCashCtrl.text = rem.toStringAsFixed(2);
+    }
+    _updatingSplit = false;
+    setState(() {});
+  }
+
+  void _confirmCashPayment() {
+    if (!_canConfirmCash) return;
+    final entered = _parsedCashPaid;
+    final paid = entered != null
+        ? double.parse(entered.toStringAsFixed(2))
+        : _grandTotal;
+    final change = double.parse((paid - _grandTotal).clamp(0.0, double.infinity).toStringAsFixed(2));
+    _handlePayment(
+      paymentMethod: PaymentHelper.methodCash,
+      cashAmount: _grandTotal,
+      cardAmount: 0.0,
+      paidAmount: paid,
+      changeAmount: change,
+    );
+  }
+
+  void _confirmCardPayment() {
+    _handlePayment(
+      paymentMethod: PaymentHelper.methodCard,
+      cashAmount: 0.0,
+      cardAmount: _grandTotal,
+      paidAmount: _grandTotal,
+      changeAmount: 0.0,
+    );
+  }
+
+  void _confirmSplitPayment() {
+    if (!_canConfirmSplit) return;
+    final cash = double.parse(_parsedSplitCash.toStringAsFixed(2));
+    final card = double.parse((_grandTotal - cash).toStringAsFixed(2));
+    _handlePayment(
+      paymentMethod: PaymentHelper.methodSplit,
+      cashAmount: cash,
+      cardAmount: card,
+      paidAmount: _grandTotal,
+      changeAmount: 0.0,
+    );
+  }
+
   // ── حفظ الفاتورة محلياً وطباعتها ─────────────────────────────────────────
 
-  Future<void> _handlePayment(String paymentMethod) async {
+  Future<void> _handlePayment({
+    required String paymentMethod,
+    required double cashAmount,
+    required double cardAmount,
+    required double paidAmount,
+    required double changeAmount,
+  }) async {
     if (_isSaving || _isPrintingPdf) return;
 
     setState(() {
       _selectedPaymentMethod = paymentMethod;
+      _lastCashAmount = cashAmount;
+      _lastCardAmount = cardAmount;
+      _lastPaidAmount = paidAmount;
+      _lastChangeAmount = changeAmount;
       _errorMessage = null;
       _isSaving = true;
     });
@@ -63,20 +234,20 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
       final cart = widget.cartState;
       final now = DateTime.now();
 
-      // توليد رقم الفاتورة المحلي
       final localNumber = await repo.nextLocalNumber(
         session.branchCode.isNotEmpty ? session.branchCode : 'DK',
       );
-
-      // توليد client_id
       final clientId = generateUuidV4();
 
-      // بناء payload كامل
       final payload = <String, dynamic>{
         'client_id': clientId,
         'branch_id': branchId,
         'shift': session.shift,
         'payment_method': paymentMethod,
+        'cash_amount': cashAmount,
+        'card_amount': cardAmount,
+        'paid_amount': paidAmount,
+        'change_amount': changeAmount,
         'local_number': localNumber,
         'discount_amount': double.parse(cart.discountAmount.toStringAsFixed(2)),
         'discount_percent': cart.isDiscountPercentage
@@ -86,7 +257,7 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
             ? double.parse(cart.vatValue.toStringAsFixed(2))
             : 0.0,
         'vat_amount': double.parse(cart.vatAmount.toStringAsFixed(2)),
-        'total': double.parse(cart.grandTotal.toStringAsFixed(2)),
+        'total': _grandTotal,
         'session_id': session.sessionId,
         'sold_at': now.toUtc().toIso8601String(),
         'notes': null,
@@ -107,7 +278,6 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
             .toList(),
       };
 
-      // display_data للطباعة المستقبلية
       final displayData = <String, dynamic>{
         'company_name': 'دايت كنج',
         'branch_name': session.branchName.isNotEmpty
@@ -117,10 +287,14 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
         'order_number': localNumber,
         'date_time': now.toIso8601String(),
         'payment_method': paymentMethod,
+        'cash_amount': cashAmount,
+        'card_amount': cardAmount,
+        'paid_amount': paidAmount,
+        'change_amount': changeAmount,
         'subtotal': cart.subtotal,
         'discount_amount': cart.discountAmount,
         'vat_amount': cart.vatAmount,
-        'grand_total': cart.grandTotal,
+        'grand_total': _grandTotal,
         'items': cart.lines
             .map(
               (l) => {
@@ -135,7 +309,6 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
             .toList(),
       };
 
-      // حفظ في قاعدة البيانات المحلية
       await repo.insert(
         LocalRecord(
           kind: 'sale',
@@ -145,7 +318,7 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
           sessionId: session.sessionId,
           localNumber: localNumber,
           paymentMethod: paymentMethod,
-          total: cart.grandTotal,
+          total: _grandTotal,
           payload: payload,
           displayData: displayData,
           status: 'pending',
@@ -155,20 +328,22 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
 
       _localInvoiceNumber = localNumber;
 
-      // نزامن الفاتورة في الخلفية، لكن الإيصال يطبع دائماً بالرقم المحلي
-      // المختصر ذي الأربع خانات.
       if (mounted) {
         try {
           await context.read<SyncCubit>().triggerSync(userId: session.userId);
-        } catch (_) {
-          // لو المزامنة فشلت، الإيصال المحلي ما زال جاهزاً للطباعة.
-        }
+        } catch (_) {}
       }
 
-      // اطبع الفاتورة
       if (mounted) {
         setState(() => _isSaving = false);
-        await _printPdfAndClose(localNumber, paymentMethod);
+        await _printPdfAndClose(
+          localNumber,
+          paymentMethod,
+          cashAmount: cashAmount,
+          cardAmount: cardAmount,
+          paidAmount: paidAmount,
+          changeAmount: changeAmount,
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -182,40 +357,31 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
 
   Future<void> _printPdfAndClose(
     String invoiceNumber,
-    String paymentMethod,
-  ) async {
+    String paymentMethod, {
+    required double cashAmount,
+    required double cardAmount,
+    required double paidAmount,
+    required double changeAmount,
+  }) async {
     if (!mounted) return;
     setState(() => _isPrintingPdf = true);
     try {
       final invoiceToPrint = widget.invoiceData.copyWith(
         paymentMethod: paymentMethod,
         orderNumber: invoiceNumber,
+        cashAmount: cashAmount,
+        cardAmount: cardAmount,
+        paidAmount: paidAmount,
+        changeAmount: changeAmount,
       );
 
       final pdfBytes = await buildInvoicePdf(invoiceToPrint);
 
-      final printers = await Printing.listPrinters();
-      Printer? targetPrinter;
-      try {
-        targetPrinter = printers.firstWhere((p) => p.isDefault);
-      } catch (e) {
-        if (printers.isNotEmpty) {
-          targetPrinter = printers.first;
-        }
-      }
-
-      if (targetPrinter != null) {
-        await Printing.directPrintPdf(
-          printer: targetPrinter,
-          onLayout: (format) async => pdfBytes,
-          name: 'DietKing_Invoice_$invoiceNumber',
-        );
-      } else {
-        await Printing.layoutPdf(
-          onLayout: (format) async => pdfBytes,
-          name: 'DietKing_Invoice_$invoiceNumber',
-        );
-      }
+      await DirectPrintHelper.printPdf(
+        pdfBytes: pdfBytes,
+        documentName: 'DietKing_Invoice_$invoiceNumber',
+        format: DirectPrintHelper.thermalRoll80,
+      );
 
       if (mounted) {
         Navigator.of(context).pop();
@@ -238,6 +404,8 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
   Widget build(BuildContext context) {
     final data = widget.invoiceData;
     final displayNumber = _localInvoiceNumber ?? data.orderNumber;
+    final maxDlgH =
+        (MediaQuery.sizeOf(context).height * 0.90).clamp(440.0, 760.0);
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -250,8 +418,8 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
           ),
         ),
         child: Container(
-          width: 480,
-          constraints: const BoxConstraints(maxHeight: 700),
+          width: 520,
+          constraints: BoxConstraints(maxHeight: maxDlgH),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -294,7 +462,7 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                     const SizedBox(width: AppDimens.spaceSm),
                     Expanded(
                       child: Text(
-                        'معاينة الفاتورة',
+                        'معاينة الفاتورة والدفع',
                         style: GoogleFonts.ibmPlexSansArabic(
                           fontSize: AppDimens.fontLg,
                           fontWeight: FontWeight.w700,
@@ -303,7 +471,9 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                       ),
                     ),
                     IconButton(
-                      onPressed: () => Navigator.of(context).pop(),
+                      onPressed: _isSaving || _isPrintingPdf
+                          ? null
+                          : () => Navigator.of(context).pop(),
                       icon: const Icon(
                         Icons.close_rounded,
                         color: AppColors.onSurfaceVariant,
@@ -334,17 +504,16 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // ── اللوجو + اسم الشركة + الفرع ────────────────────────────────
                         Center(
                           child: Image.asset(
                             'assets/images/logo.png',
-                            width: 60,
-                            height: 60,
+                            width: 54,
+                            height: 54,
                             errorBuilder: (context, error, stackTrace) =>
-                                const SizedBox(width: 60, height: 60),
+                                const SizedBox(width: 54, height: 54),
                           ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 6),
                         Center(
                           child: Text(
                             data.companyName,
@@ -365,12 +534,9 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                           ),
                         ),
                         const SizedBox(height: AppDimens.spaceSm),
-
-                        // ── خط فاصل ───────────────────────────────────────────
                         _buildDivider(),
                         const SizedBox(height: AppDimens.spaceSm),
 
-                        // ── معلومات الطلب ─────────────────────────────────────
                         _buildInfoRow('رقم الطلب', displayNumber),
                         const SizedBox(height: 4),
                         _buildInfoRow(
@@ -380,12 +546,9 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                         const SizedBox(height: 4),
                         _buildInfoRow('الكاشير', data.cashierName),
                         const SizedBox(height: AppDimens.spaceSm),
-
-                        // ── خط فاصل ───────────────────────────────────────────
                         _buildDivider(),
                         const SizedBox(height: AppDimens.spaceSm),
 
-                        // ── عناوين جدول الأصناف ───────────────────────────────
                         Row(
                           children: [
                             Expanded(
@@ -427,7 +590,6 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                         ),
                         const SizedBox(height: 6),
 
-                        // ── أسطر الأصناف ──────────────────────────────────────
                         ...data.items.map(
                           (item) => Padding(
                             padding: const EdgeInsets.symmetric(vertical: 3),
@@ -456,9 +618,13 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                                           ),
                                           decoration: BoxDecoration(
                                             color: const Color(0xFF33200A),
-                                            borderRadius: BorderRadius.circular(4),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
                                             border: Border.all(
-                                              color: const Color(0xFFD97706).withValues(alpha: 0.5),
+                                              color: const Color(
+                                                0xFFD97706,
+                                              ).withValues(alpha: 0.5),
                                             ),
                                           ),
                                           child: Text(
@@ -517,7 +683,6 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                         _buildDivider(),
                         const SizedBox(height: AppDimens.spaceSm),
 
-                        // ── الخصم (إن وجد) ─────────────────────────────────────────────
                         if (data.discountAmount > 0) ...[
                           _buildTotalRow(
                             'الخصم',
@@ -527,14 +692,6 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                           const SizedBox(height: AppDimens.spaceSm),
                         ],
 
-                        // ── الإجمالي النهائي ───────────────────────────────────
-                        Divider(
-                          height: 1,
-                          color: AppColors.outlineVariant.withValues(
-                            alpha: 0.3,
-                          ),
-                        ),
-                        const SizedBox(height: AppDimens.spaceSm),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppDimens.spaceSm,
@@ -569,7 +726,7 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                                 ),
                               ),
                               Text(
-                                '${data.grandTotal.toStringAsFixed(2)} ر.س',
+                                '${_grandTotal.toStringAsFixed(2)} ر.س',
                                 style: GoogleFonts.ibmPlexSansArabic(
                                   fontSize: AppDimens.fontXl,
                                   fontWeight: FontWeight.w900,
@@ -584,35 +741,22 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                         _buildDivider(),
                         const SizedBox(height: AppDimens.spaceSm),
 
-                        // ── QR Code ──────────────────────────────────────────
                         Center(
                           child: Container(
-                            width: 60,
-                            height: 60,
+                            width: 54,
+                            height: 54,
                             decoration: BoxDecoration(
                               color: Colors.white,
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: const Icon(
                               Icons.qr_code_2_rounded,
-                              size: 50,
+                              size: 46,
                               color: Colors.black87,
                             ),
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Center(
-                          child: Text(
-                            'للاشتراك في الباقات زوروا موقعنا',
-                            style: GoogleFonts.ibmPlexSansArabic(
-                              fontSize: AppDimens.fontSm,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.onSurface,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-
                         Center(
                           child: Text(
                             'شكرًا لزيارتكم - دايت كنج',
@@ -625,231 +769,822 @@ class _InvoicePreviewDialogState extends State<InvoicePreviewDialog> {
                             ),
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Center(
-                          child: Text(
-                            'دايت كينج شريكك الصحي',
-                            style: GoogleFonts.ibmPlexSansArabic(
-                              fontSize: AppDimens.fontXs,
-                              color: AppColors.onSurfaceVariant.withValues(
-                                alpha: 0.7,
-                              ),
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
                 ),
               ),
 
-              // ── أزرار الإجراءات ─────────────────────────────────────────────
+              // ── لوحة الدفع والإجراءات السفلية ───────────────────────────────
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: AppDimens.spaceLg,
                   vertical: AppDimens.spaceMd,
                 ),
-                decoration: BoxDecoration(
+                decoration: const BoxDecoration(
                   color: AppColors.surfaceContainer,
-                  borderRadius: const BorderRadius.only(
+                  borderRadius: BorderRadius.only(
                     bottomLeft: Radius.circular(AppDimens.radiusLg),
                     bottomRight: Radius.circular(AppDimens.radiusLg),
                   ),
                 ),
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_errorMessage != null) ...[
                       Text(
                         _errorMessage!,
                         style: GoogleFonts.ibmPlexSansArabic(
-                          fontSize: AppDimens.fontMd,
+                          fontSize: AppDimens.fontSm,
                           fontWeight: FontWeight.w700,
                           color: Colors.redAccent,
                         ),
                         textAlign: TextAlign.center,
                       ),
-                      const SizedBox(height: AppDimens.spaceMd),
+                      const SizedBox(height: AppDimens.spaceSm),
                     ],
-                    Row(
-                      children: [
-                        // ── زر رجوع ──────────────────────────────────────────
-                        Expanded(
-                          child: SizedBox(
-                            height: 46,
-                            child: OutlinedButton.icon(
-                              onPressed: _isPrintingPdf || _isSaving
-                                  ? null
-                                  : () => Navigator.of(context).pop(),
-                              icon: const Icon(
-                                Icons.arrow_back_rounded,
-                                size: 18,
-                              ),
-                              label: Text(
-                                'رجوع',
-                                style: GoogleFonts.ibmPlexSansArabic(
-                                  fontSize: AppDimens.fontMd,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.onSurfaceVariant,
-                                backgroundColor: AppColors.surfaceContainer,
-                                side: BorderSide(
-                                  color: AppColors.outlineVariant.withValues(
-                                    alpha: 0.5,
-                                  ),
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    AppDimens.radiusMd,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: AppDimens.spaceMd),
-
-                        // ── أزرار الدفع ────────────────────────────────────────
-                        if (_errorMessage != null)
-                          Expanded(
-                            flex: 2,
-                            child: SizedBox(
-                              height: 46,
-                              child: ElevatedButton.icon(
-                                onPressed: () => _handlePayment(
-                                  _selectedPaymentMethod ?? 'كاش',
-                                ),
-                                icon: _isSaving
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.refresh_rounded,
-                                        size: 20,
-                                      ),
-                                label: Text(
-                                  'إعادة المحاولة',
-                                  style: GoogleFonts.ibmPlexSansArabic(
-                                    fontSize: AppDimens.fontMd + 1,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.orange.shade600,
-                                  foregroundColor: Colors.white,
-                                  elevation: 0,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      AppDimens.radiusMd,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          )
-                        else ...[
-                          // ── زر كاش ───────────────────────────────────────────
-                          Expanded(
-                            flex: 1,
-                            child: SizedBox(
-                              height: 46,
-                              child: ElevatedButton.icon(
-                                onPressed: _isSaving || _isPrintingPdf
-                                    ? null
-                                    : () => _handlePayment('كاش'),
-                                icon:
-                                    _isSaving && _selectedPaymentMethod == 'كاش'
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.payments_outlined,
-                                        size: 20,
-                                      ),
-                                label: Text(
-                                  'كاش',
-                                  style: GoogleFonts.ibmPlexSansArabic(
-                                    fontSize: AppDimens.fontMd + 1,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Colors.green.shade600,
-                                  foregroundColor: Colors.white,
-                                  elevation: 0,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      AppDimens.radiusMd,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: AppDimens.spaceMd),
-
-                          // ── زر شبكة ───────────────────────────────────────────
-                          Expanded(
-                            flex: 1,
-                            child: SizedBox(
-                              height: 46,
-                              child: ElevatedButton.icon(
-                                onPressed: _isSaving || _isPrintingPdf
-                                    ? null
-                                    : () => _handlePayment('شبكة'),
-                                icon:
-                                    _isSaving &&
-                                        _selectedPaymentMethod == 'شبكة'
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: AppColors.onPrimary,
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.credit_card_rounded,
-                                        size: 20,
-                                      ),
-                                label: Text(
-                                  'شبكة',
-                                  style: GoogleFonts.ibmPlexSansArabic(
-                                    fontSize: AppDimens.fontMd + 1,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.primaryContainer,
-                                  foregroundColor: AppColors.onPrimary,
-                                  elevation: 0,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(
-                                      AppDimens.radiusMd,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                    _buildBottomContent(),
                   ],
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBottomContent() {
+    if (_errorMessage != null) {
+      return Row(
+        children: [
+          Expanded(
+            child: _backButton(
+              label: 'رجوع',
+              onTap: () => Navigator.of(context).pop(),
+            ),
+          ),
+          const SizedBox(width: AppDimens.spaceMd),
+          Expanded(
+            flex: 2,
+            child: SizedBox(
+              height: 46,
+              child: ElevatedButton.icon(
+                onPressed: _isSaving || _isPrintingPdf
+                    ? null
+                    : () => _handlePayment(
+                          paymentMethod:
+                              _selectedPaymentMethod ?? PaymentHelper.methodCash,
+                          cashAmount: _lastCashAmount,
+                          cardAmount: _lastCardAmount,
+                          paidAmount: _lastPaidAmount,
+                          changeAmount: _lastChangeAmount,
+                        ),
+                icon: _isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 20),
+                label: Text(
+                  'إعادة المحاولة',
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: AppDimens.fontMd + 1,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.orange.shade600,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    switch (_mode) {
+      case _PaymentInputMode.none:
+        return _buildModeSelectionRow();
+      case _PaymentInputMode.cash:
+        return _buildCashPanel();
+      case _PaymentInputMode.split:
+        return _buildSplitPanel();
+    }
+  }
+
+  Widget _buildModeSelectionRow() {
+    final busy = _isSaving || _isPrintingPdf;
+    final canSplit = _grandTotal > 0.01;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            // ── زر كاش ────────────────────────────────────────────────────────
+            Expanded(
+              child: SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: busy ? null : _enterCashMode,
+                  icon: _isSaving &&
+                          _selectedPaymentMethod == PaymentHelper.methodCash
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.payments_outlined, size: 20),
+                  label: Text(
+                    'كاش',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: AppDimens.fontMd + 1,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade600,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppDimens.spaceSm),
+
+            // ── زر شبكة ────────────────────────────────────────────────────────
+            Expanded(
+              child: SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: busy ? null : _confirmCardPayment,
+                  icon: _isSaving &&
+                          _selectedPaymentMethod == PaymentHelper.methodCard
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.onPrimary,
+                          ),
+                        )
+                      : const Icon(Icons.credit_card_rounded, size: 20),
+                  label: Text(
+                    'شبكة',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: AppDimens.fontMd + 1,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primaryContainer,
+                    foregroundColor: AppColors.onPrimary,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppDimens.spaceSm),
+
+            // ── زر دفع مشترك (كاش + شبكة) ────────────────────────────────────
+            Expanded(
+              child: SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: (busy || !canSplit) ? null : () => _enterSplitMode(),
+                  icon: const Icon(Icons.call_split_rounded, size: 18),
+                  label: Text(
+                    'كاش + شبكة',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: AppDimens.fontSm + 1,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFF1E293B),
+                    disabledForegroundColor: Colors.white38,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppDimens.spaceSm),
+        SizedBox(
+          width: double.infinity,
+          height: 38,
+          child: _backButton(
+            label: 'رجوع للتعديل',
+            onTap: busy ? null : () => Navigator.of(context).pop(),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCashPanel() {
+    final busy = _isSaving || _isPrintingPdf;
+    final rawEmpty = _cashPaidCtrl.text.trim().isEmpty;
+    final paid = _parsedCashPaid;
+    final change = paid != null ? (paid - _grandTotal) : 0.0;
+    final isShort = !rawEmpty && paid != null && paid < _grandTotal - 0.001;
+    final remainingForCard = isShort ? (_grandTotal - paid) : 0.0;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.payments_rounded, color: Colors.greenAccent, size: 18),
+                const SizedBox(width: 6),
+                Text(
+                  'الدفع كاش (حساب الباقي للعميل)',
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: AppDimens.fontSm + 1,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onSurface,
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              'المطلوب: ${_grandTotal.toStringAsFixed(2)} ر.س',
+              style: GoogleFonts.spaceGrotesk(
+                fontSize: AppDimens.fontSm + 1,
+                fontWeight: FontWeight.w700,
+                color: AppColors.primary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // ── حقل إدخال المبلغ المدفوع من العميل ──────────────────────────────
+        TextField(
+          controller: _cashPaidCtrl,
+          focusNode: _cashPaidFocus,
+          enabled: !busy,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [_decimalFormatter],
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _confirmCashPayment(),
+          style: GoogleFonts.spaceGrotesk(
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            color: Colors.white,
+          ),
+          decoration: InputDecoration(
+            hintText: 'أدخل المبلغ المستلم (أو اضغط إنهاء مباشرة)',
+            hintStyle: GoogleFonts.ibmPlexSansArabic(
+              fontSize: 12,
+              color: AppColors.onSurfaceVariant.withValues(alpha: 0.6),
+            ),
+            filled: true,
+            fillColor: AppColors.surfaceContainerLowest,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 11,
+            ),
+            suffixIcon: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'ر.س',
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: 13,
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+                if (!rawEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.clear_rounded, size: 16),
+                    color: AppColors.onSurfaceVariant,
+                    onPressed: () {
+                      _cashPaidCtrl.clear();
+                      setState(() {});
+                    },
+                  )
+                else
+                  const SizedBox(width: 10),
+              ],
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+              borderSide: BorderSide(
+                color: Colors.green.shade600.withValues(alpha: 0.5),
+              ),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+              borderSide: BorderSide(color: Colors.green.shade500, width: 1.5),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+
+        // ── أزرار الفئات النقدية السريعة ──────────────────────────────────────
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _quickChip(
+              label: 'المبلغ بالضبط',
+              onTap: () {
+                _cashPaidCtrl.text = _grandTotal.toStringAsFixed(2);
+                setState(() {});
+              },
+            ),
+            for (final amt in [20, 50, 100, 200, 500])
+              if (amt >= _grandTotal || _grandTotal > 100)
+                _quickChip(
+                  label: '$amt',
+                  onTap: () {
+                    _cashPaidCtrl.text = amt.toString();
+                    setState(() {});
+                  },
+                ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        // ── عرض الباقي للعميل مباشرة ─────────────────────────────────────────
+        if (rawEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AppDimens.radiusSm),
+              border: Border.all(color: Colors.green.withValues(alpha: 0.25)),
+            ),
+            child: Text(
+              'سيتم إنهاء الفاتورة كاش بالمبلغ الكامل (${_grandTotal.toStringAsFixed(2)} ر.س)',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.ibmPlexSansArabic(
+                fontSize: 12,
+                color: Colors.greenAccent.shade200,
+              ),
+            ),
+          )
+        else if (paid == null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.red.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(AppDimens.radiusSm),
+            ),
+            child: Text(
+              'يرجى إدخال رقم صحيح',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.ibmPlexSansArabic(
+                fontSize: 12,
+                color: Colors.redAccent,
+              ),
+            ),
+          )
+        else if (isShort)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: Colors.orange.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppDimens.radiusSm),
+              border: Border.all(color: Colors.orange.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              children: [
+                Text(
+                  'المبلغ أقل من قيمة الفاتورة — متبقي ${remainingForCard.toStringAsFixed(2)} ر.س',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.orangeAccent,
+                  ),
+                ),
+                if (paid > 0.01) ...[
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 30,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _enterSplitMode(initialCash: paid),
+                      icon: const Icon(Icons.call_split_rounded, size: 14),
+                      label: Text(
+                        'دفع ${paid.toStringAsFixed(2)} كاش + ${remainingForCard.toStringAsFixed(2)} شبكة',
+                        style: GoogleFonts.ibmPlexSansArabic(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF38BDF8),
+                        side: const BorderSide(color: Color(0xFF0284C7)),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          )
+        else
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(AppDimens.radiusSm),
+              border: Border.all(color: Colors.green.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'العميل له (الباقي):',
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.greenAccent.shade100,
+                  ),
+                ),
+                Text(
+                  '${change.clamp(0.0, double.infinity).toStringAsFixed(2)} ر.س',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.greenAccent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+        const SizedBox(height: 12),
+
+        // ── أزرار التأكيد والرجوع ────────────────────────────────────────────
+        Row(
+          children: [
+            Expanded(
+              child: _backButton(
+                label: 'تغيير الطريقة',
+                onTap: busy
+                    ? null
+                    : () => setState(() => _mode = _PaymentInputMode.none),
+              ),
+            ),
+            const SizedBox(width: AppDimens.spaceMd),
+            Expanded(
+              flex: 2,
+              child: SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: (busy || !_canConfirmCash) ? null : _confirmCashPayment,
+                  icon: _isSaving || _isPrintingPdf
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check_circle_rounded, size: 20),
+                  label: Text(
+                    'إنهاء وطباعة',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: AppDimens.fontMd + 1,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade600,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: Colors.green.shade900.withValues(alpha: 0.4),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSplitPanel() {
+    final busy = _isSaving || _isPrintingPdf;
+    final cash = _parsedSplitCash;
+    final card = _parsedSplitCard;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.call_split_rounded,
+                  color: Color(0xFF38BDF8),
+                  size: 18,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'دفع مشترك (كاش + شبكة)',
+                  style: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: AppDimens.fontSm + 1,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.onSurface,
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () {
+                          final half = double.parse((_grandTotal / 2).toStringAsFixed(2));
+                          final rest = double.parse((_grandTotal - half).toStringAsFixed(2));
+                          _updatingSplit = true;
+                          _splitCashCtrl.text = half.toStringAsFixed(2);
+                          _splitCardCtrl.text = rest.toStringAsFixed(2);
+                          _updatingSplit = false;
+                          setState(() {});
+                        },
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF38BDF8),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 26),
+                  ),
+                  child: Text(
+                    'نصف / نصف',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'الإجمالي: ${_grandTotal.toStringAsFixed(2)} ر.س',
+                  style: GoogleFonts.spaceGrotesk(
+                    fontSize: AppDimens.fontSm + 1,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primary,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _splitCashCtrl,
+                focusNode: _splitCashFocus,
+                enabled: !busy,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [_decimalFormatter],
+                onChanged: _onSplitCashChanged,
+                onSubmitted: (_) => _confirmSplitPayment(),
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.greenAccent,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'المبلغ كاش',
+                  labelStyle: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: 12,
+                    color: Colors.greenAccent.shade100,
+                  ),
+                  hintText: '0.00',
+                  suffixText: 'ر.س',
+                  filled: true,
+                  fillColor: AppColors.surfaceContainerLowest,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    borderSide: const BorderSide(color: Colors.greenAccent, width: 1.5),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppDimens.spaceSm),
+            Expanded(
+              child: TextField(
+                controller: _splitCardCtrl,
+                enabled: !busy,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [_decimalFormatter],
+                onChanged: _onSplitCardChanged,
+                onSubmitted: (_) => _confirmSplitPayment(),
+                style: GoogleFonts.spaceGrotesk(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF38BDF8),
+                ),
+                decoration: InputDecoration(
+                  labelText: 'المبلغ شبكة (فيزا)',
+                  labelStyle: GoogleFonts.ibmPlexSansArabic(
+                    fontSize: 12,
+                    color: const Color(0xFF7DD3FC),
+                  ),
+                  hintText: '0.00',
+                  suffixText: 'ر.س',
+                  filled: true,
+                  fillColor: AppColors.surfaceContainerLowest,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    borderSide: const BorderSide(color: Color(0xFF38BDF8), width: 1.5),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: _canConfirmSplit
+                ? const Color(0xFF0284C7).withValues(alpha: 0.14)
+                : Colors.orange.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(AppDimens.radiusSm),
+            border: Border.all(
+              color: _canConfirmSplit
+                  ? const Color(0xFF0284C7).withValues(alpha: 0.45)
+                  : Colors.orange.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Text(
+            _canConfirmSplit
+                ? 'كاش: ${cash.toStringAsFixed(2)} ر.س  +  شبكة: ${card.toStringAsFixed(2)} ر.س  =  ${_grandTotal.toStringAsFixed(2)} ر.س'
+                : 'أدخل مبلغ الكاش أو الشبكة (كل جزء > 0 والمجموع ${_grandTotal.toStringAsFixed(2)} ر.س)',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.ibmPlexSansArabic(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: _canConfirmSplit
+                  ? const Color(0xFF7DD3FC)
+                  : Colors.orangeAccent,
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        Row(
+          children: [
+            Expanded(
+              child: _backButton(
+                label: 'تغيير الطريقة',
+                onTap: busy
+                    ? null
+                    : () => setState(() => _mode = _PaymentInputMode.none),
+              ),
+            ),
+            const SizedBox(width: AppDimens.spaceMd),
+            Expanded(
+              flex: 2,
+              child: SizedBox(
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: (busy || !_canConfirmSplit)
+                      ? null
+                      : _confirmSplitPayment,
+                  icon: _isSaving || _isPrintingPdf
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.check_circle_rounded, size: 20),
+                  label: Text(
+                    'تأكيد الدفع والطباعة',
+                    style: GoogleFonts.ibmPlexSansArabic(
+                      fontSize: AppDimens.fontMd + 1,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0284C7),
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: const Color(0xFF1E293B),
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppDimens.radiusMd),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _quickChip({required String label, required VoidCallback onTap}) {
+    return InkWell(
+      onTap: (_isSaving || _isPrintingPdf) ? null : onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: AppColors.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
+        child: Text(
+          label,
+          style: GoogleFonts.ibmPlexSansArabic(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: AppColors.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _backButton({required String label, VoidCallback? onTap}) {
+    return SizedBox(
+      height: 44,
+      child: OutlinedButton.icon(
+        onPressed: onTap,
+        icon: const Icon(Icons.arrow_back_rounded, size: 17),
+        label: Text(
+          label,
+          style: GoogleFonts.ibmPlexSansArabic(
+            fontSize: AppDimens.fontSm + 1,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.onSurfaceVariant,
+          backgroundColor: AppColors.surfaceContainer,
+          side: BorderSide(
+            color: AppColors.outlineVariant.withValues(alpha: 0.5),
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppDimens.radiusMd),
           ),
         ),
       ),

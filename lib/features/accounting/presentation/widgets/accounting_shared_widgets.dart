@@ -186,6 +186,7 @@ class AccDlgField extends StatelessWidget {
   final String hint;
   final TextEditingController ctrl;
   final bool isNumber;
+  final TextInputType? keyboardType;
   final bool readOnly;
   final int maxLines;
   const AccDlgField(
@@ -194,6 +195,7 @@ class AccDlgField extends StatelessWidget {
     required this.hint,
     required this.ctrl,
     this.isNumber = false,
+    this.keyboardType,
     this.readOnly = false,
     this.maxLines = 1,
   });
@@ -209,7 +211,8 @@ class AccDlgField extends StatelessWidget {
         controller: ctrl,
         readOnly: readOnly,
         maxLines: maxLines,
-        keyboardType: isNumber ? TextInputType.number : TextInputType.text,
+        keyboardType:
+            keyboardType ?? (isNumber ? TextInputType.number : TextInputType.text),
         style: GoogleFonts.spaceGrotesk(fontSize: 13, color: Colors.white),
         decoration: InputDecoration(
           hintText: hint,

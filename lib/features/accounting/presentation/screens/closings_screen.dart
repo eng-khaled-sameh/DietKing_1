@@ -26,6 +26,8 @@ class _ClosingsScreenState extends State<ClosingsScreen> {
   String _filter = 'all';
   late DateTimeRange _range;
   bool _loading = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
   String? _error;
   List<Map<String, dynamic>> _closings = [];
 
@@ -66,21 +68,68 @@ class _ClosingsScreenState extends State<ClosingsScreen> {
     }
   }
 
-  Future<void> _load() async {
-    setState(() { _loading = true; _error = null; });
+  Future<void> _load({bool loadMore = false}) async {
+    if (loadMore) {
+      if (_loadingMore || !_hasMore || _closings.isEmpty) return;
+      setState(() => _loadingMore = true);
+    } else {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
+      const pageSize = 50;
       final from = DateTime(_range.start.year, _range.start.month, _range.start.day);
       final to   = DateTime(_range.end.year, _range.end.month, _range.end.day, 23, 59, 59);
+      final last = loadMore && _closings.isNotEmpty ? _closings.last : null;
       final result = await widget.repo.getClosings(
-        from: from, to: to, branchId: _selectedBranchId,
+        from: from,
+        to: to,
+        branchId: _selectedBranchId,
+        limit: pageSize,
+        cursorTs: last?['closed_at'] as String?,
+        cursorId: last?['id'] as String?,
       );
       final items = (result['items'] as List? ?? []).cast<Map<String, dynamic>>();
-      if (mounted) setState(() => _closings = items);
+      if (mounted) {
+        setState(() {
+          if (loadMore) {
+            _closings = [..._closings, ...items];
+          } else {
+            _closings = items;
+          }
+          _hasMore = items.length >= pageSize;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && !loadMore) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     }
+  }
+
+  List<Map<String, dynamic>> get _filteredClosings {
+    return _closings.where((c) {
+      final diff = (c['difference'] as num?)?.toDouble() ?? 0;
+      final review = c['review'] as Map<String, dynamic>?;
+      final dedStatus = review?['deduction_status'] as String?;
+      return switch (_filter) {
+        'with_diff'    => diff < -0.01,
+        'surplus'      => diff > 0.01,
+        'no_diff'      => diff.abs() <= 0.01,
+        'not_reviewed' => review == null,
+        'reviewed'     => review != null,
+        'hr_pending'   => dedStatus == 'pending',
+        'hr_done'      => dedStatus == 'approved' || dedStatus == 'rejected',
+        _              => true,
+      };
+    }).toList();
   }
 
   Future<void> _pickRange() async {
@@ -210,7 +259,7 @@ class _ClosingsScreenState extends State<ClosingsScreen> {
 
     try {
       final path = await ClosingsExcelExportService.exportClosingsReport(
-        closings: _closings,
+        closings: _filteredClosings,
         startDate: from,
         endDate: to,
         branchName: branchName,
@@ -299,24 +348,55 @@ class _ClosingsScreenState extends State<ClosingsScreen> {
   );
 
   Widget _buildClosingsList() {
-    if (_closings.isEmpty) {
+    final list = _filteredClosings;
+    if (list.isEmpty) {
       return Center(child: Padding(
         padding: const EdgeInsets.all(48),
-        child: Text('لا توجد إقفالات في هذه الفترة',
-            style: GoogleFonts.ibmPlexSansArabic(fontSize: 14, color: const Color(0xFF8A92A3))),
+        child: Text(
+          _closings.isEmpty
+              ? 'لا توجد إقفالات في هذه الفترة'
+              : 'لا توجد إقفالات مطابقة للفلتر المحدد',
+          style: GoogleFonts.ibmPlexSansArabic(fontSize: 14, color: const Color(0xFF8A92A3)),
+        ),
       ));
     }
     return AccSectionCard(
-      title: 'الإقفالات (${_closings.length})',
-      child: ListView.separated(
-        shrinkWrap: true, physics: const NeverScrollableScrollPhysics(),
-        itemCount: _closings.length,
-        separatorBuilder: (_, _) => const Divider(color: Color(0xFF1E2430), height: 1),
-        itemBuilder: (_, i) => _ClosingTile(
-          closing: _closings[i],
-          repo: widget.repo,
-          onRefresh: _load,
-        ),
+      title: 'الإقفالات (${list.length})',
+      child: Column(
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 560),
+            child: ListView.separated(
+              itemCount: list.length,
+              separatorBuilder: (_, _) => const Divider(color: Color(0xFF1E2430), height: 1),
+              itemBuilder: (_, i) => _ClosingTile(
+                closing: list[i],
+                repo: widget.repo,
+                onRefresh: _load,
+              ),
+            ),
+          ),
+          if (_hasMore) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: OutlinedButton.icon(
+                onPressed: _loadingMore ? null : () => _load(loadMore: true),
+                icon: _loadingMore
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.expand_more_rounded, size: 18),
+                label: const Text('تحميل إقفالات أقدم'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primaryContainer,
+                  side: BorderSide(color: AppColors.primaryContainer.withValues(alpha: 0.4)),
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

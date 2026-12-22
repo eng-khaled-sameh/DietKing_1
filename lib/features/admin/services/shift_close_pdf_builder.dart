@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../../core/local_db.dart';
+import '../../../core/utils/payment_helper.dart';
 
 // الرقم الضريبي
 const String _vatNumber = '312147386800003';
@@ -61,14 +62,14 @@ Future<Uint8List> buildShiftClosePdf(ShiftCloseReportData data) async {
   String fmt(DateTime dt) =>
       '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')} ${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
 
-  // حجم الورق: عرض رول 80مم مع ارتفاع A4 محدد (MultiPage يرفض infinity)
+  // حجم الورق: العرض الفعلي لرأس الطابعة الحرارية 80مم (72مم) مع ارتفاع A4 محدد (MultiPage يرفض infinity)
   final pageFormat = PdfPageFormat(
-    80 * PdfPageFormat.mm,
+    72 * PdfPageFormat.mm,
     PdfPageFormat.a4.height,
-    marginLeft: 4 * PdfPageFormat.mm,
-    marginRight: 4 * PdfPageFormat.mm,
+    marginLeft: 2.5 * PdfPageFormat.mm,
+    marginRight: 4.5 * PdfPageFormat.mm,
     marginTop: 4 * PdfPageFormat.mm,
-    marginBottom: 4 * PdfPageFormat.mm,
+    marginBottom: 6 * PdfPageFormat.mm,
   );
 
   pdf.addPage(
@@ -139,7 +140,9 @@ Future<Uint8List> buildShiftClosePdf(ShiftCloseReportData data) async {
                 (payload['discount_amount'] as num?)?.toDouble() ?? 0.0;
             final vat = (payload['vat_amount'] as num?)?.toDouble() ?? 0.0;
             final total = (payload['total'] as num?)?.toDouble() ?? 0.0;
-            final payment = r.paymentMethod ?? '-';
+            final payment = PaymentHelper.isRecordSplit(r)
+                ? 'كاش+شبكة\n${PaymentHelper.extractRecordCash(r).toStringAsFixed(0)}+${PaymentHelper.extractRecordCard(r).toStringAsFixed(0)}'
+                : PaymentHelper.formatLabel(r.paymentMethod ?? '-');
             return [
               number,
               timeStr,

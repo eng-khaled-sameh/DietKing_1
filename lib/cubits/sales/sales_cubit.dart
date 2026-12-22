@@ -57,6 +57,12 @@ class SalesCubit extends Cubit<SalesState> {
       total: draft.total,
       notes: draft.notes,
       items: draft.items,
+      sessionId: draft.sessionId,
+      soldAt: draft.soldAt,
+      cashAmount: draft.cashAmount,
+      cardAmount: draft.cardAmount,
+      paidAmount: draft.paidAmount,
+      changeAmount: draft.changeAmount,
     );
 
     emit(SalesSubmitting());

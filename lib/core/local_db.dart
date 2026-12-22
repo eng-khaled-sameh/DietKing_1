@@ -230,6 +230,18 @@ class LocalDb {
           } catch (_) {}
         }
       },
+      onOpen: (db) async {
+        // فهارس مساعدة آمنة لتسريع البحث في الإيصالات والسجلات مع كبر حجم قاعدة البيانات المحلية
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_local_kind_server ON local_records(kind, server_number)',
+        );
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_local_kind_local ON local_records(kind, local_number)',
+        );
+        await db.execute(
+          'CREATE INDEX IF NOT EXISTS idx_local_branch_kind_created ON local_records(branch_id, kind, created_at DESC)',
+        );
+      },
     );
   }
 }
@@ -390,13 +402,18 @@ class LocalRecordsRepository {
   }
 
   /// سجلات الفرع من النوع المطلوب، لاستخدامها كنسخة محلية احتياطية للسجل.
-  Future<List<LocalRecord>> getByBranch(String branchId, String kind) async {
+  Future<List<LocalRecord>> getByBranch(
+    String branchId,
+    String kind, {
+    int limit = 100,
+  }) async {
     final database = await LocalDb.db;
     final rows = await database.query(
       'local_records',
       where: 'branch_id = ? AND kind = ?',
       whereArgs: [branchId, kind],
       orderBy: 'created_at DESC',
+      limit: limit,
     );
     return rows.map(LocalRecord.fromMap).toList();
   }

@@ -3,6 +3,7 @@ import 'package:excel/excel.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../../core/utils/payment_helper.dart';
 
 /// ═══════════════════════════════════════════════════════════════════
 /// SalesExcelExportService — تصدير تقارير مبيعات الفروع بتنسيق Excel احترافي
@@ -140,19 +141,12 @@ class SalesExcelExportService {
         final t = (s['total'] as num?)?.toDouble() ?? 0;
         final v = (s['vat_amount'] as num?)?.toDouble() ?? 0;
         final sub = (s['subtotal'] as num?)?.toDouble() ?? (t - v);
-        final m = (s['payment_method'] as String? ?? '').toLowerCase();
-
-        final isCash = m.contains('cash') || m.contains('كاش') || m.contains('نقد');
-        final isCard = m.contains('card') || m.contains('visa') || m.contains('شبك') || m.contains('مدى') || m.contains('pos');
 
         sumTotal += t;
         sumVat += v;
         sumSubtotal += sub;
-        if (isCash) {
-          sumCash += t;
-        } else if (isCard) {
-          sumCard += t;
-        }
+        sumCash += PaymentHelper.extractCashAmount(s);
+        sumCard += PaymentHelper.extractCardAmount(s);
       }
     } else if (sumSubtotal == 0 && sumTotal > 0) {
       sumSubtotal = sumTotal - sumVat;
@@ -357,14 +351,16 @@ class SalesExcelExportService {
         final branch = s['branch_name'] as String? ?? '—';
         final cashier = s['cashier_name'] as String? ?? '—';
         final method = s['payment_method'] as String? ?? '—';
-        final mLower = method.toLowerCase();
-        final isCash = mLower.contains('cash') || mLower.contains('كاش') || mLower.contains('نقد');
-        final isCard = mLower.contains('card') || mLower.contains('visa') || mLower.contains('شبك') || mLower.contains('مدى') || mLower.contains('pos');
-        final methodLabel = isCash
-            ? 'كاش'
-            : isCard
-                ? 'شبكة'
-                : (method.isNotEmpty ? method : '—');
+        final cashAmt = PaymentHelper.extractCashAmount(s);
+        final cardAmt = PaymentHelper.extractCardAmount(s);
+        final isSplit = PaymentHelper.isSplitSale(s);
+        final methodLabel = isSplit
+            ? 'كاش + شبكة (كاش: ${_money.format(cashAmt)} | شبكة: ${_money.format(cardAmt)})'
+            : PaymentHelper.formatLabel(
+                method,
+                cashAmount: (s['cash_amount'] as num?)?.toDouble(),
+                cardAmount: (s['card_amount'] as num?)?.toDouble(),
+              );
 
         final soldAtRaw = DateTime.tryParse(s['sold_at'] as String? ?? '');
         final soldAtStr = soldAtRaw != null
@@ -432,7 +428,11 @@ class SalesExcelExportService {
             fontSize: 10,
             bgHex: bg,
             fgHex: c == 4
-                ? (method == 'cash' ? _cCashFg : _cCardFg)
+                ? (isSplit
+                    ? '#4A1D96'
+                    : (PaymentHelper.hasCashKeyword(method)
+                        ? _cCashFg
+                        : _cCardFg))
                 : (c == 9 ? '#000000' : '#2A2E3D'),
             hAlign: (c == 0 || c == 4 || c == 5)
                 ? HorizontalAlign.Center

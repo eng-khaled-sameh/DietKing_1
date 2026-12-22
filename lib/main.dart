@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -5,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:window_manager/window_manager.dart';
+import 'core/local_db.dart';
 import 'core/supabase_config.dart';
 import 'core/supabase_client.dart';
 import 'core/theme/app_colors.dart';
@@ -38,6 +40,9 @@ Future<void> main() async {
     url: SupabaseConfig.url,
     anonKey: SupabaseConfig.anonKey, // ignore: deprecated_member_use
   );
+
+  // تنظيف السجلات المحلية المزامنة القديمة في الخلفية لمنع تضخم SQLite
+  unawaited(LocalRecordsRepository().purgeOldSynced().catchError((_) {}));
 
   // عند كل تشغيل: أزل أي جلسة Supabase قديمة محفوظة محلياً
   // حتى يختار الكاشير الفرع والوردية في كل مرة

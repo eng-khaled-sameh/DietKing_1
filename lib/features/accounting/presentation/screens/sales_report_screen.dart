@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/payment_helper.dart';
 import '../../data/accounting_date_utils.dart';
 import '../../data/accounting_repository.dart';
 import '../../data/sales_excel_export_service.dart';
@@ -1582,7 +1583,11 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
           final s = _detail[i];
           final total = (s['total'] as num?)?.toDouble() ?? 0;
           final soldAt = DateTime.tryParse(s['sold_at'] as String? ?? '');
-          final method = s['payment_method']?.toString() ?? '';
+          final cashAmt = (s['cash_amount'] as num?)?.toDouble();
+          final cardAmt = (s['card_amount'] as num?)?.toDouble();
+          final isSplit = PaymentHelper.isSplitSale(s);
+          final methodColor = _methodColor(s);
+          final methodLabel = _methodLabel(s);
           final branchName =
               (s['branch_name'] as String?)?.trim().isNotEmpty == true
               ? s['branch_name'] as String
@@ -1618,14 +1623,16 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
                       vertical: 2,
                     ),
                     decoration: BoxDecoration(
-                      color: _methodColor(method).withValues(alpha: 0.15),
+                      color: methodColor.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      _methodLabel(method),
+                      isSplit && cashAmt != null && cardAmt != null
+                          ? '$methodLabel (${cashAmt.toStringAsFixed(0)} + ${cardAmt.toStringAsFixed(0)})'
+                          : methodLabel,
                       style: GoogleFonts.ibmPlexSansArabic(
                         fontSize: 10,
-                        color: _methodColor(method),
+                        color: methodColor,
                       ),
                     ),
                   ),
@@ -1789,17 +1796,15 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: _methodColor(
-                                s['payment_method'] ?? '',
-                              ).withValues(alpha: 0.15),
+                              color: _methodColor(s).withValues(alpha: 0.15),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
-                              _methodLabel(s['payment_method'] ?? ''),
+                              _methodLabel(s),
                               style: GoogleFonts.ibmPlexSansArabic(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
-                                color: _methodColor(s['payment_method'] ?? ''),
+                                color: _methodColor(s),
                               ),
                             ),
                           ),
@@ -2096,6 +2101,34 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
                         isBold: true,
                         color: AppColors.tertiary,
                       ),
+                      if (PaymentHelper.isSplitSale(s)) ...[
+                        const SizedBox(height: 6),
+                        _dialogSummaryRow(
+                          'المدفوع كاش',
+                          _money.format(PaymentHelper.extractCashAmount(s)),
+                          color: AppColors.tertiary,
+                        ),
+                        _dialogSummaryRow(
+                          'المدفوع شبكة',
+                          _money.format(PaymentHelper.extractCardAmount(s)),
+                          color: const Color(0xFF60A0FF),
+                        ),
+                      ] else if (((s['change_amount'] as num?)?.toDouble() ?? 0) > 0) ...[
+                        const SizedBox(height: 6),
+                        _dialogSummaryRow(
+                          'المبلغ المستلم',
+                          _money.format(
+                            (s['paid_amount'] as num?)?.toDouble() ?? total,
+                          ),
+                        ),
+                        _dialogSummaryRow(
+                          'الباقي للعميل',
+                          _money.format(
+                            (s['change_amount'] as num?)?.toDouble() ?? 0,
+                          ),
+                          color: Colors.greenAccent,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -2139,34 +2172,19 @@ class _SalesReportScreenState extends State<SalesReportScreen> {
     );
   }
 
-  bool _isCashMethod(String m) {
-    final lower = m.trim().toLowerCase();
-    return lower.contains('cash') ||
-        lower.contains('كاش') ||
-        lower.contains('نقد');
-  }
-
-  bool _isCardMethod(String m) {
-    final lower = m.trim().toLowerCase();
-    return lower.contains('card') ||
-        lower.contains('visa') ||
-        lower.contains('mada') ||
-        lower.contains('شبك') ||
-        lower.contains('مدى') ||
-        lower.contains('فيزا') ||
-        lower.contains('pos');
-  }
-
-  Color _methodColor(String m) {
-    if (_isCashMethod(m)) return AppColors.tertiary;
-    if (_isCardMethod(m)) return const Color(0xFF60A0FF);
+  Color _methodColor(Map<String, dynamic> sale) {
+    if (PaymentHelper.isSplitSale(sale)) return const Color(0xFF38BDF8);
+    final m = sale['payment_method']?.toString() ?? '';
+    if (PaymentHelper.hasCashKeyword(m)) return AppColors.tertiary;
+    if (PaymentHelper.hasCardKeyword(m)) return const Color(0xFF60A0FF);
     return const Color(0xFFFFAA00);
   }
 
-  String _methodLabel(String m) {
-    if (_isCashMethod(m)) return 'كاش';
-    if (_isCardMethod(m)) return 'شبكة';
-    final trimmed = m.trim();
-    return trimmed.isNotEmpty ? trimmed : 'أخرى';
+  String _methodLabel(Map<String, dynamic> sale) {
+    return PaymentHelper.formatLabel(
+      sale['payment_method']?.toString() ?? '',
+      cashAmount: (sale['cash_amount'] as num?)?.toDouble(),
+      cardAmount: (sale['card_amount'] as num?)?.toDouble(),
+    );
   }
 }

@@ -109,15 +109,19 @@ class ExpenseRecord {
 }
 
 class ExpensesRepository {
-  /// جلب مصروفات الفرع مباشرة من السيرفر (Supabase)
-  Future<List<ExpenseRecord>> getBranchExpenses(String branchId) async {
+  /// جلب مصروفات الفرع مباشرة من السيرفر (Supabase) بحد أقصى للصفحة
+  Future<List<ExpenseRecord>> getBranchExpenses(
+    String branchId, {
+    int limit = 100,
+  }) async {
     // 1. المحاولة أولاً عبر قراءة جدول expense_invoices مباشرة للحصول على أحدث حالة
     try {
       final response = await supabase
           .from('expense_invoices')
           .select()
           .eq('branch_id', branchId)
-          .order('created_at', ascending: false);
+          .order('created_at', ascending: false)
+          .limit(limit);
 
       final rows = (response as List<dynamic>)
           .map((row) => Map<String, dynamic>.from(row as Map))

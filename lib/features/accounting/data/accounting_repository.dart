@@ -1,6 +1,7 @@
 import 'package:uuid/uuid.dart';
 import 'package:my_desktop_app/core/supabase_client.dart';
 import 'package:my_desktop_app/core/local_db.dart';
+import 'package:my_desktop_app/core/utils/payment_helper.dart';
 
 // ══════════════════════════════════════════════════════════════════════════════
 // AccountingRepository — كل استدعاءات Supabase RPC لقسم الحسابات
@@ -17,6 +18,7 @@ class AccountingRepository {
     String? branchId,
   }) async {
     Map<String, dynamic> summary = {};
+    bool rpcSucceeded = false;
     try {
       final result = await supabase.rpc('acc_get_sales_summary', params: {
         'p_from': from.toUtc().toIso8601String(),
@@ -25,10 +27,15 @@ class AccountingRepository {
       });
       if (result is Map) {
         summary = Map<String, dynamic>.from(result);
+        rpcSucceeded = true;
       }
     } catch (_) {}
 
-    // التحقق المباشر من المبيعات إذا كانت دالة الـ RPC ترجع 0 أو فشلت
+    if (rpcSucceeded) {
+      return summary;
+    }
+
+    // التحقق المباشر فقط في حال فشل دالة الـ RPC على السيرفر
     final rpcSales = (summary['total_sales'] as num?)?.toDouble() ?? 0.0;
     if (rpcSales == 0.0) {
       try {
@@ -36,7 +43,7 @@ class AccountingRepository {
         final toIso   = to.toUtc().toIso8601String();
         var query = supabase
             .from('sales')
-            .select('id, branch_id, branch_name, payment_method, subtotal, discount_amount, vat_amount, total, status, sold_at')
+            .select('id, branch_id, branch_name, payment_method, cash_amount, card_amount, subtotal, discount_amount, vat_amount, total, status, sold_at')
             .gte('sold_at', fromIso)
             .lte('sold_at', toIso);
 
@@ -44,33 +51,32 @@ class AccountingRepository {
           query = query.eq('branch_id', branchId);
         }
 
-        final rows = await query;
+        final rows = await query.limit(5000);
         double sumTotal = 0.0;
         double sumGross = 0.0;
         double sumDiscount = 0.0;
         double sumVat = 0.0;
         double sumCash = 0.0;
         double sumCard = 0.0;
+        int validCount = 0;
         final branchMap = <String, Map<String, dynamic>>{};
 
         for (final row in (rows as List? ?? [])) {
           final st = (row['status'] as String?)?.toLowerCase();
           if (st == 'cancelled' || st == 'refunded') continue;
-          final t = (row['total'] as num?)?.toDouble() ?? 0.0;
-          final sub = (row['subtotal'] as num?)?.toDouble() ?? 0.0;
-          final disc = (row['discount_amount'] as num?)?.toDouble() ?? 0.0;
-          final v = (row['vat_amount'] as num?)?.toDouble() ?? 0.0;
-          final m = (row['payment_method'] as String? ?? '').toLowerCase();
-
-          final isCash = m.contains('cash') || m.contains('كاش') || m.contains('نقد');
-          final isCard = m.contains('card') || m.contains('visa') || m.contains('شبك') || m.contains('مدى') || m.contains('pos');
+          validCount++;
+          final rMap = Map<String, dynamic>.from(row as Map);
+          final t = (rMap['total'] as num?)?.toDouble() ?? 0.0;
+          final sub = (rMap['subtotal'] as num?)?.toDouble() ?? 0.0;
+          final disc = (rMap['discount_amount'] as num?)?.toDouble() ?? 0.0;
+          final v = (rMap['vat_amount'] as num?)?.toDouble() ?? 0.0;
 
           sumTotal += t;
           sumGross += sub;
           sumDiscount += disc;
           sumVat += v;
-          if (isCash) sumCash += t;
-          if (isCard) sumCard += t;
+          sumCash += PaymentHelper.extractCashAmount(rMap);
+          sumCard += PaymentHelper.extractCardAmount(rMap);
 
           final bId = (row['branch_id'] as String?) ?? 'unknown';
           final bName = (row['branch_name'] as String?) ?? 'فرع';
@@ -85,14 +91,14 @@ class AccountingRepository {
           branchMap[bId] = currentB;
         }
 
-        if (rows.isNotEmpty || sumTotal > 0) {
+        if (validCount > 0 || sumTotal > 0) {
           summary['total_sales'] = sumTotal;
           summary['gross_sales'] = sumGross;
           summary['total_discount'] = sumDiscount;
           summary['total_vat'] = sumVat;
           summary['cash_sales'] = sumCash;
           summary['card_sales'] = sumCard;
-          summary['invoices_count'] = rows.length;
+          summary['invoices_count'] = validCount;
           summary['by_branch'] = branchMap.values.toList();
           final curExp = (summary['total_expenses'] as num?)?.toDouble() ?? 0.0;
           summary['net_revenue'] = sumTotal - curExp;
@@ -120,7 +126,7 @@ class AccountingRepository {
           query = query.isFilter('branch_id', null);
         }
 
-        final rows = await query;
+        final rows = await query.limit(5000);
         double calcTotal = 0.0;
         double calcCash = 0.0;
         for (final row in (rows as List? ?? [])) {
@@ -597,6 +603,37 @@ class AccountingRepository {
     return (result as Map<String, dynamic>?) ?? {'items': [], 'limit': limit};
   }
 
+  /// جلب كافة طلبات التوريد غير المفلترة لتغذية المحرك المحاسبي بدقة (تجميع الصفحات)
+  Future<List<Map<String, dynamic>>> getAllSupplyOrdersForReport({
+    int maxPages = 20,
+    int pageSize = 100,
+  }) async {
+    final all = <Map<String, dynamic>>[];
+    String? cursorTs;
+    String? cursorId;
+    for (int p = 0; p < maxPages; p++) {
+      final data = await getSupplyOrders(
+        status: null,
+        limit: pageSize,
+        cursorTs: cursorTs,
+        cursorId: cursorId,
+      );
+      final batch = List<Map<String, dynamic>>.from(data['items'] as List? ?? []);
+      if (batch.isEmpty) break;
+      all.addAll(batch);
+      if (batch.length < pageSize) break;
+      final last = batch.last;
+      final nextTs = last['created_at'] as String?;
+      final nextId = last['id'] as String?;
+      if (nextTs == null || nextId == null || (nextTs == cursorTs && nextId == cursorId)) {
+        break;
+      }
+      cursorTs = nextTs;
+      cursorId = nextId;
+    }
+    return all;
+  }
+
   /// إنشاء طلب توريد جديد (يمكن اعتماده تلقائياً إذا كان منشأ من الحسابات)
   Future<Map<String, dynamic>> createSupplyOrder({
     required String clientId,
@@ -635,6 +672,135 @@ class AccountingRepository {
       'p_decision': decision,
       'p_rejection_reason': ?rejectionReason,
       'p_lines': ?lines,
+    });
+    return (result as Map<String, dynamic>?) ?? {};
+  }
+
+  // ── الموردون وحسابات الدائنين وسندات الصرف (Server-Side) ───────────────────
+
+  /// إضافة أو تعديل بيانات مورد على السيرفر
+  Future<Map<String, dynamic>> upsertSupplier({
+    String? id,
+    required String name,
+    String? phone,
+    String? taxNumber,
+    String? address,
+    double openingBalance = 0,
+    String? notes,
+  }) async {
+    final result = await supabase.rpc('acc_upsert_supplier', params: {
+      'p_id': ?id,
+      'p_name': name,
+      'p_phone': ?phone,
+      'p_tax_number': ?taxNumber,
+      'p_address': ?address,
+      'p_opening_balance': openingBalance,
+      'p_notes': ?notes,
+    });
+    return (result as Map<String, dynamic>?) ?? {};
+  }
+
+  /// ملخص الموردين وأرصدتهم المستحقة — تجميع كامل على السيرفر بأقل حجم بيانات
+  Future<Map<String, dynamic>> getSuppliersLedger({String? search}) async {
+    final cleanSearch = search?.trim();
+    final result = await supabase.rpc('acc_get_suppliers_ledger', params: {
+      if (cleanSearch != null && cleanSearch.isNotEmpty) 'p_search': cleanSearch,
+    });
+    return (result as Map<String, dynamic>?) ?? {'summary': {}, 'items': []};
+  }
+
+  /// كشف حساب مورد واحد تفصيلياً مع الرصيد التراكمي
+  Future<Map<String, dynamic>> getSupplierStatement({
+    required String supplierId,
+    int limit = 100,
+  }) async {
+    final result = await supabase.rpc('acc_get_supplier_statement', params: {
+      'p_supplier_id': supplierId,
+      'p_limit': limit,
+    });
+    return (result as Map<String, dynamic>?) ?? {};
+  }
+
+  /// تسجيل بند دفع / سند صرف لمورد (ينقص من الرصيد المستحق للمورد تلقائياً)
+  Future<Map<String, dynamic>> createSupplierPayment({
+    required String clientId,
+    required String supplierId,
+    required double amount,
+    String paymentMethod = 'cash',
+    DateTime? paymentDate,
+    String? supplyOrderId,
+    String? referenceNumber,
+    String? notes,
+  }) async {
+    final result = await supabase.rpc('acc_create_supplier_payment', params: {
+      'p_client_id': clientId,
+      'p_supplier_id': supplierId,
+      'p_amount': amount,
+      'p_payment_method': paymentMethod,
+      'p_payment_date': ?paymentDate?.toIso8601String().substring(0, 10),
+      'p_supply_order_id': ?supplyOrderId,
+      'p_reference_number': ?referenceNumber,
+      'p_notes': ?notes,
+    });
+    return (result as Map<String, dynamic>?) ?? {};
+  }
+
+  /// قائمة سندات الصرف للموردين — keyset pagination
+  Future<Map<String, dynamic>> getSupplierPayments({
+    String? supplierId,
+    int limit = 50,
+    String? cursorTs,
+    String? cursorId,
+  }) async {
+    final result = await supabase.rpc('acc_get_supplier_payments', params: {
+      'p_supplier_id': ?supplierId,
+      'p_limit': limit,
+      'p_cursor_ts': ?cursorTs,
+      'p_cursor_id': ?cursorId,
+    });
+    return (result as Map<String, dynamic>?) ?? {'summary': {}, 'items': [], 'limit': limit};
+  }
+
+  /// جلب كافة سندات الصرف للموردين لتغذية تقارير الذمم وأعمار الديون بدقة
+  Future<List<Map<String, dynamic>>> getAllSupplierPaymentsForReport({
+    String? supplierId,
+    int maxPages = 20,
+    int pageSize = 100,
+  }) async {
+    final all = <Map<String, dynamic>>[];
+    String? cursorTs;
+    String? cursorId;
+    for (int p = 0; p < maxPages; p++) {
+      final data = await getSupplierPayments(
+        supplierId: supplierId,
+        limit: pageSize,
+        cursorTs: cursorTs,
+        cursorId: cursorId,
+      );
+      final batch = List<Map<String, dynamic>>.from(data['items'] as List? ?? []);
+      if (batch.isEmpty) break;
+      all.addAll(batch);
+      if (batch.length < pageSize) break;
+      final last = batch.last;
+      final nextTs = last['created_at'] as String?;
+      final nextId = last['id'] as String?;
+      if (nextTs == null || nextId == null || (nextTs == cursorTs && nextId == cursorId)) {
+        break;
+      }
+      cursorTs = nextTs;
+      cursorId = nextId;
+    }
+    return all;
+  }
+
+  /// إلغاء سند صرف لمورد (تصحيح محاسبي مع حفظ السجل)
+  Future<Map<String, dynamic>> cancelSupplierPayment({
+    required String paymentId,
+    String? reason,
+  }) async {
+    final result = await supabase.rpc('acc_cancel_supplier_payment', params: {
+      'p_payment_id': paymentId,
+      'p_reason': ?reason,
     });
     return (result as Map<String, dynamic>?) ?? {};
   }
@@ -797,6 +963,7 @@ class AccountingRepository {
     String? branchId,
   }) async {
     Map<String, dynamic> report = {};
+    bool rpcSucceeded = false;
     try {
       final result =
           await supabase.rpc('acc_get_comprehensive_financial_report', params: {
@@ -806,8 +973,23 @@ class AccountingRepository {
       });
       if (result is Map) {
         report = Map<String, dynamic>.from(result);
+        rpcSucceeded = true;
       }
     } catch (_) {}
+
+    if (rpcSucceeded) {
+      // احتساب صافي الربح مع مراعاة تكلفة الفرع vs الشركة
+      final sTotal = ((report['sales'] as Map?)?['total'] as num?)?.toDouble() ?? 0.0;
+      final eTotal = ((report['expenses'] as Map?)?['total'] as num?)?.toDouble() ?? 0.0;
+      final pTotal = ((report['purchases'] as Map?)?['total'] as num?)?.toDouble() ?? 0.0;
+      final bOrdersTotal = ((report['branch_warehouse_orders'] as Map?)?['total'] as num?)?.toDouble() ??
+          ((report['branch_orders'] as Map?)?['total'] as num?)?.toDouble() ?? 0.0;
+      final surplusTotal = ((report['closings'] as Map?)?['surplus'] as num?)?.toDouble() ?? 0.0;
+      final isComp = branchId == null || branchId.isEmpty || branchId == 'HQ';
+      final suppliesCost = isComp ? pTotal : bOrdersTotal;
+      report['net_profit'] = (sTotal + surplusTotal) - (eTotal + suppliesCost);
+      return report;
+    }
 
     final fromIso = from?.toUtc().toIso8601String();
     final toIso = to?.toUtc().toIso8601String();
@@ -819,7 +1001,7 @@ class AccountingRepository {
       try {
         var query = supabase
             .from('sales')
-            .select('id, branch_id, branch_name, payment_method, subtotal, discount_amount, vat_amount, total, status, sold_at')
+            .select('id, branch_id, branch_name, payment_method, cash_amount, card_amount, subtotal, discount_amount, vat_amount, total, status, sold_at')
             .gte('sold_at', fromIso)
             .lte('sold_at', toIso);
 
@@ -827,7 +1009,7 @@ class AccountingRepository {
           query = query.eq('branch_id', branchId);
         }
 
-        final rows = await query;
+        final rows = await query.limit(5000);
         double sumTotal = 0.0;
         double sumSubtotal = 0.0;
         double sumVat = 0.0;
@@ -838,19 +1020,16 @@ class AccountingRepository {
         for (final row in (rows as List? ?? [])) {
           final st = (row['status'] as String?)?.toLowerCase();
           if (st == 'cancelled' || st == 'refunded') continue;
-          final t = (row['total'] as num?)?.toDouble() ?? 0.0;
-          final sub = (row['subtotal'] as num?)?.toDouble() ?? 0.0;
-          final v = (row['vat_amount'] as num?)?.toDouble() ?? 0.0;
-          final m = (row['payment_method'] as String? ?? '').toLowerCase();
-
-          final isCash = m.contains('cash') || m.contains('كاش') || m.contains('نقد');
-          final isCard = m.contains('card') || m.contains('visa') || m.contains('شبك') || m.contains('مدى') || m.contains('pos');
+          final rMap = Map<String, dynamic>.from(row as Map);
+          final t = (rMap['total'] as num?)?.toDouble() ?? 0.0;
+          final sub = (rMap['subtotal'] as num?)?.toDouble() ?? 0.0;
+          final v = (rMap['vat_amount'] as num?)?.toDouble() ?? 0.0;
 
           sumTotal += t;
           sumSubtotal += sub;
           sumVat += v;
-          if (isCash) sumCash += t;
-          if (isCard) sumCard += t;
+          sumCash += PaymentHelper.extractCashAmount(rMap);
+          sumCard += PaymentHelper.extractCardAmount(rMap);
           invCount++;
         }
 
@@ -887,7 +1066,7 @@ class AccountingRepository {
           query = query.isFilter('branch_id', null);
         }
 
-        final rows = await query;
+        final rows = await query.limit(5000);
         double calcTotal = 0.0;
         final catMap = <String, double>{};
 
@@ -913,13 +1092,12 @@ class AccountingRepository {
       } catch (_) {}
     }
 
-    // 3. التحقق المباشر من مشتريات التوريد للمخزون (Supply Orders)
+    // 3. التحقق المباشر من مشتريات التوريد للمخزون (Supply Orders - أساس الاستحقاق)
     final purMap = (report['purchases'] as Map<String, dynamic>?) ?? {};
     final purTotal = (purMap['total'] as num?)?.toDouble() ?? 0.0;
     if (purTotal == 0.0 && from != null && to != null) {
       try {
-        final ordersData = await getSupplyOrders(limit: 200);
-        final items = List<Map<String, dynamic>>.from(ordersData['items'] as List? ?? []);
+        final items = await getAllSupplyOrdersForReport();
         double sumPur = 0.0;
         int purCount = 0;
 
@@ -930,13 +1108,16 @@ class AccountingRepository {
             continue;
           }
           final st = (o['status'] as String?)?.toLowerCase();
-          if (st == 'rejected' || st == 'cancelled') continue;
+          if (st != 'received' && st != 'approved') continue;
 
           final lines = o['lines'] as List? ?? [];
           double oTotal = 0.0;
           for (final l in lines) {
             if (l is Map) {
-              final q = (l['qty_approved'] ?? l['qty_received'] ?? l['qty_requested'] as num?)?.toDouble() ?? 0.0;
+              final rawQty = st == 'received'
+                  ? (l['qty_received'] ?? l['qty_approved'] ?? l['qty_requested'])
+                  : (l['qty_approved'] ?? l['qty_requested']);
+              final q = (rawQty as num?)?.toDouble() ?? 0.0;
               final cost = (l['unit_cost'] as num?)?.toDouble() ?? 0.0;
               oTotal += (q * cost);
             }
@@ -954,11 +1135,14 @@ class AccountingRepository {
 
           for (final r in (rows as List? ?? [])) {
             final st = (r['status'] as String?)?.toLowerCase();
-            if (st == 'rejected' || st == 'cancelled') continue;
+            if (st != 'received' && st != 'approved') continue;
             final lines = r['supply_order_lines'] as List? ?? [];
             for (final l in lines) {
               if (l is Map) {
-                final q = (l['qty_approved'] ?? l['qty_received'] ?? l['qty_requested'] as num?)?.toDouble() ?? 0.0;
+                final rawQty = st == 'received'
+                    ? (l['qty_received'] ?? l['qty_approved'] ?? l['qty_requested'])
+                    : (l['qty_approved'] ?? l['qty_requested']);
+                final q = (rawQty as num?)?.toDouble() ?? 0.0;
                 final cost = (l['unit_cost'] as num?)?.toDouble() ?? 0.0;
                 sumPur += (q * cost);
               }
@@ -982,7 +1166,7 @@ class AccountingRepository {
     if (boTotal == 0.0 && from != null && to != null) {
       try {
         final boRes = await getBranchWarehouseOrders(from: from, to: to, branchId: branchId);
-        final bTotal = (boRes['total_cost'] ?? boRes['total'] as num?)?.toDouble() ?? 0.0;
+        final bTotal = ((boRes['total_cost'] ?? boRes['total']) as num?)?.toDouble() ?? 0.0;
         final bOrders = boRes['orders'] as List? ?? [];
         if (bTotal > 0 || bOrders.isNotEmpty) {
           report['branch_warehouse_orders'] = {
@@ -1011,8 +1195,8 @@ class AccountingRepository {
         double shortage = 0.0;
         for (final row in (clRows as List? ?? [])) {
           final diff = (row['difference'] as num?)?.toDouble() ??
-              (((row['actual_cash'] ?? row['counted_cash'] as num?)?.toDouble() ?? 0.0) -
-                  ((row['system_cash'] as num?)?.toDouble() ?? 0.0));
+              (((row['actual_cash'] ?? row['counted_cash']) as num?)?.toDouble() ?? 0.0) -
+                  ((row['system_cash'] as num?)?.toDouble() ?? 0.0);
           if (diff > 0) surplus += diff;
           if (diff < 0) shortage += diff.abs();
         }
@@ -1050,12 +1234,12 @@ class AccountingRepository {
         'p_from': ?from?.toIso8601String(),
         'p_to': ?to?.toIso8601String(),
       });
-      if (res is List && res.isNotEmpty) {
+      if (res is List) {
         return List<Map<String, dynamic>>.from(res);
       }
     } catch (_) {}
 
-    // استعلام مباشر احتياطي
+    // استعلام مباشر احتياطي (Batch — بدون N+1)
     try {
       var query = supabase.from('stocktakes').select('''
         id, number, created_at, notes, total_items, total_adjust, total_damage, warehouse_id, applied_by
@@ -1064,12 +1248,21 @@ class AccountingRepository {
       if (to != null) query = query.lte('created_at', to.toIso8601String());
 
       final rows = await query.order('created_at', ascending: false).limit(100);
+      final rawList = List<Map<String, dynamic>>.from(
+        (rows as List).map((r) => Map<String, dynamic>.from(r as Map)),
+      );
+      if (rawList.isEmpty) return [];
+
+      final stIds = rawList.map((r) => r['id'].toString()).toList();
       final List<Map<String, dynamic>> results = [];
 
-      // جلب المراجعات المسجلة إن وجدت
-      Map<String, Map<String, dynamic>> reviewsMap = {};
+      // جلب المراجعات الخاصة بهذه الجرودات فقط دفعة واحدة
+      final Map<String, Map<String, dynamic>> reviewsMap = {};
       try {
-        final reviews = await supabase.from('stocktake_reviews').select('*');
+        final reviews = await supabase
+            .from('stocktake_reviews')
+            .select('*')
+            .inFilter('stocktake_id', stIds);
         for (final r in (reviews as List)) {
           final m = Map<String, dynamic>.from(r as Map);
           if (m['stocktake_id'] != null) {
@@ -1078,29 +1271,47 @@ class AccountingRepository {
         }
       } catch (_) {}
 
-      for (final raw in (rows as List)) {
-        final row = Map<String, dynamic>.from(raw as Map);
+      // جلب سطور الجرودات التي لم تُحسب مراجعتها دفعة واحدة بدلاً من N+1
+      final missingIds = stIds.where((id) {
+        final rev = reviewsMap[id];
+        final sv = (rev?['shortage_value'] as num?)?.toDouble() ?? 0.0;
+        final dv = (rev?['damage_value'] as num?)?.toDouble() ?? 0.0;
+        return sv == 0 && dv == 0;
+      }).toList();
+
+      final Map<String, (double, double)> lineTotals = {};
+      if (missingIds.isNotEmpty) {
+        try {
+          final lines = await supabase
+              .from('stocktake_lines')
+              .select('stocktake_id, adjust_qty, damaged_qty, unit_cost')
+              .inFilter('stocktake_id', missingIds);
+          for (final l in (lines as List)) {
+            final stId = l['stocktake_id']?.toString() ?? '';
+            final adj = (l['adjust_qty'] as num?)?.toDouble() ?? 0.0;
+            final dmg = (l['damaged_qty'] as num?)?.toDouble() ?? 0.0;
+            final cost = (l['unit_cost'] as num?)?.toDouble() ?? 0.0;
+            final cur = lineTotals[stId] ?? (0.0, 0.0);
+            lineTotals[stId] = (
+              cur.$1 + (adj < 0 ? adj.abs() * cost : 0.0),
+              cur.$2 + (dmg > 0 ? dmg * cost : 0.0),
+            );
+          }
+        } catch (_) {}
+      }
+
+      for (final row in rawList) {
         final stId = row['id'].toString();
         final rev = reviewsMap[stId];
 
-        // حساب تقريبي لقيمة العجز إن لم تكن مسجلة
         double shortageVal = (rev?['shortage_value'] as num?)?.toDouble() ?? 0.0;
         double damageVal = (rev?['damage_value'] as num?)?.toDouble() ?? 0.0;
-
         if (shortageVal == 0 && damageVal == 0) {
-          try {
-            final lines = await supabase
-                .from('stocktake_lines')
-                .select('adjust_qty, damaged_qty, unit_cost')
-                .eq('stocktake_id', stId);
-            for (final l in (lines as List)) {
-              final adj = (l['adjust_qty'] as num?)?.toDouble() ?? 0.0;
-              final dmg = (l['damaged_qty'] as num?)?.toDouble() ?? 0.0;
-              final cost = (l['unit_cost'] as num?)?.toDouble() ?? 0.0;
-              if (adj < 0) shortageVal += adj.abs() * cost;
-              if (dmg > 0) damageVal += dmg * cost;
-            }
-          } catch (_) {}
+          final calc = lineTotals[stId];
+          if (calc != null) {
+            shortageVal = calc.$1;
+            damageVal = calc.$2;
+          }
         }
 
         results.add({

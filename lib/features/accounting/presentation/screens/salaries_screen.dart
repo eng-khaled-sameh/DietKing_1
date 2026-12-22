@@ -22,6 +22,8 @@ class _SalariesScreenState extends State<SalariesScreen> {
   String _statusFilter = 'active';
   String _search = '';
   bool _loading = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
   String? _error;
   List<Map<String, dynamic>> _employees = [];
 
@@ -56,23 +58,46 @@ class _SalariesScreenState extends State<SalariesScreen> {
     }
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _load({bool loadMore = false}) async {
+    if (loadMore) {
+      if (_loadingMore || !_hasMore || _employees.isEmpty) return;
+      setState(() => _loadingMore = true);
+    } else {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
+      const pageSize = 50;
+      final last = loadMore && _employees.isNotEmpty ? _employees.last : null;
       final data = await widget.repo.getEmployeesSalaries(
         branchId: _selectedBranchId,
         status: _statusFilter,
+        limit: pageSize,
+        cursorName: last?['full_name'] as String?,
+        cursorId: last?['id'] as String?,
       );
+      final items = List<Map<String, dynamic>>.from(data['items'] as List? ?? []);
       if (mounted) {
-        setState(() => _employees = List<Map<String, dynamic>>.from(data['items'] as List? ?? []));
+        setState(() {
+          if (loadMore) {
+            _employees = [..._employees, ...items];
+          } else {
+            _employees = items;
+          }
+          _hasMore = items.length >= pageSize;
+        });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && !loadMore) setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     }
   }
 
@@ -243,80 +268,126 @@ class _SalariesScreenState extends State<SalariesScreen> {
 
     return AccSectionCard(
       title: 'الموظفون (${rows.length})',
-      child: Table(
-        columnWidths: const {
-          0: FlexColumnWidth(2.5),
-          1: FlexColumnWidth(1.5),
-          2: FlexColumnWidth(1.5),
-          3: FlexColumnWidth(1.5),
-          4: FlexColumnWidth(1.5),
-          5: FlexColumnWidth(1.5),
-          6: FlexColumnWidth(1.2),
-        },
+      child: Column(
         children: [
-          TableRow(
-            decoration: const BoxDecoration(color: Color(0xFF1A1E26)),
-            children: [
-              'الموظف', 'المسمى', 'الفرع', 'الراتب الأساسي',
-              'البدلات', 'إجمالي ثابت', 'إجراءات'
-            ]
-                .map((h) => Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 10),
-                      child: Text(h,
-                          style: GoogleFonts.ibmPlexSansArabic(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: const Color(0xFF8A92A3))),
-                    ))
-                .toList(),
-          ),
-          ...rows.map((emp) {
-            final basic   = (emp['basic_salary']        as num?)?.toDouble() ?? 0;
-            final allow   = (emp['allowances']           as num?)?.toDouble() ?? 0;
-            final trans   = (emp['transport_allowance']  as num?)?.toDouble() ?? 0;
-            final fixed   = (emp['total_fixed']          as num?)?.toDouble() ?? 0;
-            final totalAllow = allow + trans;
-
-            return TableRow(
-              decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: Color(0xFF1E2430)))),
-              children: [
-                // موظف
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(emp['full_name'] as String? ?? '—',
-                        style: GoogleFonts.ibmPlexSansArabic(
-                            fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white)),
-                    Text(emp['code'] as String? ?? '',
-                        style: GoogleFonts.spaceGrotesk(
-                            fontSize: 10, color: const Color(0xFF8A92A3))),
-                  ]),
-                ),
-                _cell(_jobRoleAr(emp['job_role'] as String? ?? '')),
-                _cell(emp['branch_name'] as String? ?? 'المستودع'),
-                // راتب أساسي (قابل للتعديل)
-                _EditableSalaryCell(
-                  value: _money.format(basic),
-                  color: AppColors.primaryContainer,
-                  onEdit: () => _showEditSalaryDialog(emp),
-                ),
-                _cell(_money.format(totalAllow), color: const Color(0xFF60A0FF)),
-                _cell(_money.format(fixed), color: AppColors.tertiary),
-                // إجراءات
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-                  child: Row(children: [
-                    _IconBtn(Icons.history_rounded, onTap: () => _showHistoryDialog(emp)),
-                    const SizedBox(width: 4),
-                    _IconBtn(Icons.edit_outlined, onTap: () => _showEditSalaryDialog(emp),
-                        color: AppColors.primaryContainer),
-                  ]),
-                ),
+          Container(
+            color: const Color(0xFF1A1E26),
+            child: Row(
+              children: const [
+                Expanded(flex: 25, child: _SalaryHdrCell('الموظف')),
+                Expanded(flex: 15, child: _SalaryHdrCell('المسمى')),
+                Expanded(flex: 15, child: _SalaryHdrCell('الفرع')),
+                Expanded(flex: 15, child: _SalaryHdrCell('الراتب الأساسي')),
+                Expanded(flex: 15, child: _SalaryHdrCell('البدلات')),
+                Expanded(flex: 15, child: _SalaryHdrCell('إجمالي ثابت')),
+                Expanded(flex: 12, child: _SalaryHdrCell('إجراءات')),
               ],
-            );
-          }),
+            ),
+          ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 520),
+            child: ListView.separated(
+              itemCount: rows.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(color: Color(0xFF1E2430), height: 1),
+              itemBuilder: (_, i) {
+                final emp = rows[i];
+                final basic = (emp['basic_salary'] as num?)?.toDouble() ?? 0;
+                final allow = (emp['allowances'] as num?)?.toDouble() ?? 0;
+                final trans =
+                    (emp['transport_allowance'] as num?)?.toDouble() ?? 0;
+                final fixed = (emp['total_fixed'] as num?)?.toDouble() ?? 0;
+                final totalAllow = allow + trans;
+
+                return Row(
+                  children: [
+                    Expanded(
+                      flex: 25,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 10),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(emp['full_name'] as String? ?? '—',
+                                  style: GoogleFonts.ibmPlexSansArabic(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white)),
+                              Text(emp['code'] as String? ?? '',
+                                  style: GoogleFonts.spaceGrotesk(
+                                      fontSize: 10,
+                                      color: const Color(0xFF8A92A3))),
+                            ]),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 15,
+                      child: _cell(_jobRoleAr(emp['job_role'] as String? ?? '')),
+                    ),
+                    Expanded(
+                      flex: 15,
+                      child: _cell(emp['branch_name'] as String? ?? 'المستودع'),
+                    ),
+                    Expanded(
+                      flex: 15,
+                      child: _EditableSalaryCell(
+                        value: _money.format(basic),
+                        color: AppColors.primaryContainer,
+                        onEdit: () => _showEditSalaryDialog(emp),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 15,
+                      child: _cell(_money.format(totalAllow),
+                          color: const Color(0xFF60A0FF)),
+                    ),
+                    Expanded(
+                      flex: 15,
+                      child: _cell(_money.format(fixed),
+                          color: AppColors.tertiary),
+                    ),
+                    Expanded(
+                      flex: 12,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 8),
+                        child: Row(children: [
+                          _IconBtn(Icons.history_rounded,
+                              onTap: () => _showHistoryDialog(emp)),
+                          const SizedBox(width: 4),
+                          _IconBtn(Icons.edit_outlined,
+                              onTap: () => _showEditSalaryDialog(emp),
+                              color: AppColors.primaryContainer),
+                        ]),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          if (_hasMore) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: OutlinedButton.icon(
+                onPressed: _loadingMore ? null : () => _load(loadMore: true),
+                icon: _loadingMore
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.expand_more_rounded, size: 18),
+                label: const Text('تحميل موظفين أكثر'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primaryContainer,
+                  side: BorderSide(
+                      color: AppColors.primaryContainer.withValues(alpha: 0.4)),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -520,6 +591,20 @@ class _SalariesScreenState extends State<SalariesScreen> {
 }
 
 // ── Shared cell helpers ───────────────────────────────────────────────────────
+
+class _SalaryHdrCell extends StatelessWidget {
+  final String text;
+  const _SalaryHdrCell(this.text);
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        child: Text(text,
+            style: GoogleFonts.ibmPlexSansArabic(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: const Color(0xFF8A92A3))),
+      );
+}
 
 Widget _cell(String text, {Color? color}) => Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),

@@ -907,7 +907,7 @@ class _ComprehensiveReportsScreenState
 
     final cashSales = (sales['cash'] as num?)?.toDouble() ?? 0.0;
     final cardSales = (sales['card'] as num?)?.toDouble() ?? 0.0;
-    final taxSales = (sales['tax'] as num?)?.toDouble() ?? 0.0;
+    final taxSales = ((sales['tax'] ?? sales['vat_amount']) as num?)?.toDouble() ?? 0.0;
     final count = (sales['count'] as num?)?.toInt() ?? 0;
 
     return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [

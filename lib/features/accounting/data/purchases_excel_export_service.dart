@@ -4,6 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'purchases_accounting_reports.dart';
+import 'purchases_pdf_builder.dart';
+
 /// ═══════════════════════════════════════════════════════════════════
 /// PurchasesExcelExportService — تصدير تقارير المشتريات وطلبات التوريد
 /// ═══════════════════════════════════════════════════════════════════
@@ -109,15 +112,13 @@ class PurchasesExcelExportService {
         approvedCount++;
       } else if (st == 'received') {
         receivedCount++;
-      } else if (st == 'rejected') {
+      } else if (st == 'rejected' || st == 'cancelled') {
         rejectedCount++;
+        continue;
       }
 
-      final lines = (o['lines'] as List?)?.cast<Map<String, dynamic>>() ?? [];
-      for (final l in lines) {
-        final q = (l['qty_approved'] ?? l['qty_requested'] as num?)?.toDouble() ?? 0;
-        final c = (l['unit_cost'] as num?)?.toDouble() ?? 0;
-        sumEstimatedCost += (q * c);
+      if (st == 'approved' || st == 'received') {
+        sumEstimatedCost += computeOrderTotal(o);
       }
     }
 
@@ -220,7 +221,7 @@ class PurchasesExcelExportService {
         final qRec = l['qty_received'];
         final cost = (l['unit_cost'] as num?)?.toDouble() ?? 0;
 
-        final effectiveQty = (qApp ?? qReq as num?)?.toDouble() ?? 0;
+        final effectiveQty = computeOrderLineQty(l, statusRaw);
         final lineTotal = effectiveQty * cost;
         orderTotal += lineTotal;
 
@@ -311,6 +312,714 @@ class PurchasesExcelExportService {
 
     final fileName = 'DietKing_مشتريات_المستودع_${_df.format(DateTime.now())}.xlsx';
     return _saveFile(bytes, fileName);
+  }
+
+  /// تصدير ملف Excel محاسبي متكامل للمشتريات والموردين (5 أوراق عمل احترافية)
+  static Future<String?> exportFullPurchasesAndSuppliersWorkbook(
+    PurchasesAccountingReport report,
+  ) async {
+    final excel = Excel.createExcel();
+    const sSummary = 'الملخص التنفيذي والميزان';
+    const sSuppliers = 'ذمم وأعمار الموردين';
+    const sOrders = 'فواتير المشتريات والانحراف';
+    const sItems = 'تحليل تكاليف الأصناف';
+    const sPayments = 'سندات الصرف والتدفقات';
+
+    final shSum = excel[sSummary];
+    excel.setDefaultSheet(sSummary);
+    if (excel.sheets.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
+
+    final shSup = excel[sSuppliers];
+    final shOrd = excel[sOrders];
+    final shItm = excel[sItems];
+    final shPay = excel[sPayments];
+
+    for (final s in [shSum, shSup, shOrd, shItm, shPay]) {
+      s.isRTL = true;
+    }
+
+    _fillExecutiveSummarySheet(shSum, report);
+    _fillSuppliersLedgerSheet(shSup, report);
+    _fillOrdersVarianceSheet(shOrd, report);
+    _fillItemCostAnalysisSheet(shItm, report);
+    _fillPaymentsOutflowSheet(shPay, report);
+
+    final bytes = excel.encode();
+    if (bytes == null) throw Exception('فشل تحويل ملف Excel إلى بايتات');
+
+    final fileName =
+        'DietKing_التقرير_المحاسبي_للمشتريات_والموردين_${_df.format(report.from)}_${_df.format(report.to)}.xlsx';
+    return _saveFile(bytes, fileName);
+  }
+
+  /// تصدير شيت ذمم وأرصدة الموردين مباشرة من كائن التقرير المحاسبي
+  static Future<String?> exportSuppliersLedgerReport(
+    PurchasesAccountingReport report,
+  ) async {
+    final excel = Excel.createExcel();
+    const sheetName = 'ذمم وأرصدة الموردين';
+    final sh = excel[sheetName];
+    excel.setDefaultSheet(sheetName);
+    if (excel.sheets.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
+    sh.isRTL = true;
+
+    _fillSuppliersLedgerSheet(sh, report);
+
+    final bytes = excel.encode();
+    if (bytes == null) throw Exception('فشل تحويل ملف Excel إلى بايتات');
+    return _saveFile(
+      bytes,
+      'DietKing_ذمم_الموردين_${_df.format(DateTime.now())}.xlsx',
+    );
+  }
+
+  /// تصدير سجل سندات الصرف للموردين مباشرة من كائن التقرير المحاسبي
+  static Future<String?> exportSupplierPaymentsReport(
+    PurchasesAccountingReport report,
+  ) async {
+    final excel = Excel.createExcel();
+    const sheetName = 'سندات الصرف للموردين';
+    final sh = excel[sheetName];
+    excel.setDefaultSheet(sheetName);
+    if (excel.sheets.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
+    sh.isRTL = true;
+
+    _fillPaymentsOutflowSheet(sh, report);
+
+    final bytes = excel.encode();
+    if (bytes == null) throw Exception('فشل تحويل ملف Excel إلى بايتات');
+    return _saveFile(
+      bytes,
+      'DietKing_سندات_صرف_الموردين_${_df.format(DateTime.now())}.xlsx',
+    );
+  }
+
+  static void _fillExecutiveSummarySheet(
+    Sheet sh,
+    PurchasesAccountingReport report,
+  ) {
+    final widths = [8.0, 34.0, 22.0, 18.0, 40.0];
+    for (int i = 0; i < widths.length; i++) {
+      sh.setColumnWidth(i, widths[i]);
+    }
+
+    int row = 0;
+    final s = report.summary;
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: 4,
+      value: 'دايت كنج — التقرير المحاسبي المتكامل للمشتريات والذمم الدائنة (AP)',
+      bold: true,
+      fontSize: 15,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 34,
+    );
+    row++;
+
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: 4,
+      value:
+          'المورد: ${report.supplierNameFilter}   |   الفترة: ${_df.format(report.from)} إلى ${_df.format(report.to)}   |   الاستخراج: ${_dtf.format(DateTime.now())}',
+      fontSize: 10,
+      bgHex: _cSubHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 22,
+    );
+    row += 2;
+
+    // 1. مطابقة ميزان الذمم الدائنة
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: 4,
+      value: '١. ميزان مطابقة الذمم الدائنة ومؤشرات المشتريات',
+      bold: true,
+      fontSize: 12,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      hAlign: HorizontalAlign.Right,
+      rowHeight: 24,
+    );
+    row++;
+
+    final apHeaders = ['م', 'البند المحاسبي', 'القيمة (ر.س)', 'العدد / النسبة', 'البيان المحاسبي'];
+    for (int c = 0; c < apHeaders.length; c++) {
+      _styleCell(
+        sh,
+        col: c,
+        row: row,
+        value: apHeaders[c],
+        bold: true,
+        bgHex: _cSubHeaderBg,
+        fgHex: _cHeaderFg,
+        border: true,
+      );
+    }
+    row++;
+
+    final apRows = [
+      ('الأرصدة الافتتاحية المرحلة للموردين', s.openingBalance, '${s.suppliersCount} مورد', 'أرصدة بداية المدة الدائنة للموردين'),
+      ('المشتريات المستلمة فعلياً بالمخزون (الفترة)', s.periodReceivedValue, '${s.receivedCount} فاتورة', 'تم استلامها وإضافتها للمخزون (استحقاق مؤكد)'),
+      ('أوامر شراء معتمدة قيد الاستلام (الفترة)', s.periodApprovedPendingValue, '${s.approvedCount} أمر', 'التزامات مشتريات معتمدة بانتظار التوريد للمخزون'),
+      ('إجمالي المشتريات المعتمدة والمستلمة (الفترة)', s.periodAccruedPurchases, '${s.receivedCount + s.approvedCount} أمر', 'إجمالي المشتريات المعترف بها خلال الفترة'),
+      ('انحراف الاستلام (المعتمد - المستلم)', s.periodVarianceAmount, '—', 'فروقات الكميات بين المعتمد والمستلم فعلياً'),
+      ('طلبات قيد المراجعة (غير معتمدة)', s.periodPendingReviewValue, '${s.pendingReviewCount} طلب', 'لا تدخل في ذمة المورد قبل الاعتماد'),
+      ('إجمالي المدفوع للموردين خلال الفترة (-)', s.periodPaid, '${s.paymentsCount} سند', 'التدفقات النقدية والبنكية الخارجة للموردين في الفترة'),
+      ('إجمالي المشتريات التراكمية للموردين', s.allTimePurchases, '—', 'مجموع المشتريات المعتمدة والمستلمة المسجلة على الموردين'),
+      ('إجمالي المدفوعات التراكمية للموردين (-)', s.allTimePaid, '${s.settlementRatePct.toStringAsFixed(1)}% سداد', 'مجموع سندات الصرف المعتمدة المسددة للموردين'),
+    ];
+
+    for (int i = 0; i < apRows.length; i++) {
+      final r = apRows[i];
+      final bg = i.isEven ? '#FFFFFF' : _cAltRow;
+      final vals = ['${i + 1}', r.$1, _money.format(r.$2), r.$3, r.$4];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 2,
+          bgHex: bg,
+          hAlign: c == 1 || c == 4 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      row++;
+    }
+
+    final closingVals = [
+      'Σ',
+      'صافي الرصيد المستحق للموردين (Closing AP)',
+      _money.format(s.closingBalanceDue),
+      '${s.activeDueSuppliersCount} مورد مستحق',
+      'المعادلة: الافتتاحي + إجمالي المشتريات - إجمالي المدفوعات',
+    ];
+    for (int c = 0; c < closingVals.length; c++) {
+      _styleCell(
+        sh,
+        col: c,
+        row: row,
+        value: closingVals[c],
+        bold: true,
+        bgHex: _cTotalBg,
+        hAlign: c == 1 || c == 4 ? HorizontalAlign.Right : HorizontalAlign.Center,
+        border: true,
+      );
+    }
+    row += 2;
+
+    // 2. أعمار الذمم الدائنة FIFO
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: 4,
+      value: '٢. تحليل أعمار الذمم الدائنة (AP Aging — FIFO)',
+      bold: true,
+      fontSize: 12,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      hAlign: HorizontalAlign.Right,
+      rowHeight: 24,
+    );
+    row++;
+
+    final ageHeaders = ['م', 'الفئة العمرية للدين', 'المبلغ المستحق (ر.س)', 'النسبة من المستحق', 'التقييم المحاسبي'];
+    for (int c = 0; c < ageHeaders.length; c++) {
+      _styleCell(sh, col: c, row: row, value: ageHeaders[c], bold: true, bgHex: _cSubHeaderBg, fgHex: _cHeaderFg, border: true);
+    }
+    row++;
+
+    final totalDuePos = s.closingBalanceDue > 0 ? s.closingBalanceDue : 0.0;
+    final ageRows = [
+      ('0 - 30 يوم (التزامات جارية)', s.ageing0To30, 'ذمم حديثة ضمن فترة السداد الاعتيادية'),
+      ('31 - 60 يوم (متأخر متوسط)', s.ageing31To60, 'ذمم تستدعي الجدولة للسداد'),
+      ('+60 يوم (متأخر حرج)', s.ageing61Plus, 'ذمم قديمة تتطلب أولوية قصوى للسداد'),
+    ];
+    for (int i = 0; i < ageRows.length; i++) {
+      final a = ageRows[i];
+      final pct = totalDuePos > 0 ? (a.$2 / totalDuePos * 100).toStringAsFixed(1) : '0.0';
+      final vals = ['${i + 1}', a.$1, _money.format(a.$2), '$pct%', a.$3];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 2,
+          bgHex: i.isEven ? '#FFFFFF' : _cAltRow,
+          hAlign: c == 1 || c == 4 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      row++;
+    }
+    row++;
+
+    // 3. توزيع المدفوعات حسب وسيلة الدفع
+    if (report.paymentMethods.isNotEmpty) {
+      _setMergedCell(
+        sh,
+        col: 0,
+        row: row,
+        toCol: 4,
+        value: '٣. التدفقات النقدية الخارجة حسب وسيلة الدفع (الفترة)',
+        bold: true,
+        fontSize: 12,
+        bgHex: _cHeaderBg,
+        fgHex: _cHeaderFg,
+        hAlign: HorizontalAlign.Right,
+        rowHeight: 24,
+      );
+      row++;
+      final pmHeaders = ['م', 'وسيلة الدفع', 'المبلغ المدفوع (ر.س)', 'النسبة %', 'عدد السندات'];
+      for (int c = 0; c < pmHeaders.length; c++) {
+        _styleCell(sh, col: c, row: row, value: pmHeaders[c], bold: true, bgHex: _cSubHeaderBg, fgHex: _cHeaderFg, border: true);
+      }
+      row++;
+      for (int i = 0; i < report.paymentMethods.length; i++) {
+        final pm = report.paymentMethods[i];
+        final vals = ['${i + 1}', pm.label, _money.format(pm.amount), '${pm.percentage.toStringAsFixed(1)}%', '${pm.count} سند'];
+        for (int c = 0; c < vals.length; c++) {
+          _styleCell(
+            sh,
+            col: c,
+            row: row,
+            value: vals[c],
+            bold: c == 2,
+            bgHex: i.isEven ? '#FFFFFF' : _cAltRow,
+            hAlign: c == 1 ? HorizontalAlign.Right : HorizontalAlign.Center,
+            border: true,
+          );
+        }
+        row++;
+      }
+    }
+  }
+
+  static void _fillSuppliersLedgerSheet(
+    Sheet sh,
+    PurchasesAccountingReport report,
+  ) {
+    final widths = [6.0, 26.0, 15.0, 16.0, 16.0, 18.0, 16.0, 16.0, 18.0, 12.0, 15.0, 15.0, 15.0];
+    for (int i = 0; i < widths.length; i++) {
+      sh.setColumnWidth(i, widths[i]);
+    }
+
+    int row = 0;
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: widths.length - 1,
+      value: 'ميزان مراجعة الموردين وأعمار الذمم الدائنة — دايت كنج',
+      bold: true,
+      fontSize: 14,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 32,
+    );
+    row++;
+
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: widths.length - 1,
+      value: 'تاريخ الاستخراج: ${_dtf.format(DateTime.now())}   |   عدد الموردين: ${report.supplierRows.length}   |   إجمالي المستحق: ${_money.format(report.summary.closingBalanceDue)} ر.س',
+      fontSize: 10,
+      bgHex: _cSubHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 22,
+    );
+    row += 2;
+
+    final headers = [
+      'م',
+      'اسم المورد',
+      'الجوال',
+      'الرقم الضريبي',
+      'الرصيد الافتتاحي',
+      'مشتريات مستلمة',
+      'معتمد قيد الاستلام',
+      'إجمالي المسدد',
+      'صافي المستحق',
+      'نسبة السداد',
+      '0-30 يوم',
+      '31-60 يوم',
+      '+60 يوم',
+    ];
+    for (int c = 0; c < headers.length; c++) {
+      _styleCell(sh, col: c, row: row, value: headers[c], bold: true, bgHex: _cHeaderBg, fgHex: _cHeaderFg, border: true);
+    }
+    sh.setRowHeight(row, 26);
+    row++;
+
+    for (int i = 0; i < report.supplierRows.length; i++) {
+      final s = report.supplierRows[i];
+      final bg = i.isEven ? '#FFFFFF' : _cAltRow;
+      final dueFg = s.balanceDue > 0.01
+          ? '#B71C1C'
+          : (s.balanceDue < -0.01 ? '#0C5460' : '#155724');
+      final vals = [
+        '${i + 1}',
+        s.name,
+        s.phone.isEmpty ? '—' : s.phone,
+        s.taxNumber.isEmpty ? '—' : s.taxNumber,
+        _money.format(s.openingBalance),
+        _money.format(s.receivedPurchases),
+        _money.format(s.approvedPending),
+        _money.format(s.totalPaid),
+        _money.format(s.balanceDue),
+        '${s.settlementRatePct.toStringAsFixed(1)}%',
+        _money.format(s.ageing0To30),
+        _money.format(s.ageing31To60),
+        _money.format(s.ageing61Plus),
+      ];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 1 || c == 8,
+          bgHex: bg,
+          fgHex: c == 8 ? dueFg : '#2A2E3D',
+          hAlign: c == 1 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      sh.setRowHeight(row, 22);
+      row++;
+    }
+
+    final sm = report.summary;
+    final totReceived = report.supplierRows.fold(0.0, (a, b) => a + b.receivedPurchases);
+    final totApproved = report.supplierRows.fold(0.0, (a, b) => a + b.approvedPending);
+    final totVals = [
+      'Σ',
+      'الإجمالي (${report.supplierRows.length} مورد)',
+      '',
+      '',
+      _money.format(sm.openingBalance),
+      _money.format(totReceived),
+      _money.format(totApproved),
+      _money.format(sm.allTimePaid),
+      _money.format(sm.closingBalanceDue),
+      '${sm.settlementRatePct.toStringAsFixed(1)}%',
+      _money.format(sm.ageing0To30),
+      _money.format(sm.ageing31To60),
+      _money.format(sm.ageing61Plus),
+    ];
+    for (int c = 0; c < totVals.length; c++) {
+      _styleCell(sh, col: c, row: row, value: totVals[c], bold: true, bgHex: _cTotalBg, border: true);
+    }
+    sh.setRowHeight(row, 24);
+  }
+
+  static void _fillOrdersVarianceSheet(
+    Sheet sh,
+    PurchasesAccountingReport report,
+  ) {
+    final widths = [6.0, 16.0, 22.0, 18.0, 14.0, 10.0, 16.0, 16.0, 16.0, 16.0, 16.0];
+    for (int i = 0; i < widths.length; i++) {
+      sh.setColumnWidth(i, widths[i]);
+    }
+
+    int row = 0;
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: widths.length - 1,
+      value: 'سجل فواتير المشتريات وانحراف الاستلام والسداد (${_df.format(report.from)} — ${_df.format(report.to)})',
+      bold: true,
+      fontSize: 14,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 32,
+    );
+    row += 2;
+
+    final headers = [
+      'م',
+      'رقم الفاتورة',
+      'المورد',
+      'الحالة',
+      'التاريخ',
+      'الأصناف',
+      'القيمة المعتمدة',
+      'القيمة المستلمة',
+      'انحراف الاستلام',
+      'المسدد المرتبط',
+      'المتبقي على الفاتورة',
+    ];
+    for (int c = 0; c < headers.length; c++) {
+      _styleCell(sh, col: c, row: row, value: headers[c], bold: true, bgHex: _cHeaderBg, fgHex: _cHeaderFg, border: true);
+    }
+    sh.setRowHeight(row, 26);
+    row++;
+
+    double sumApp = 0, sumRec = 0, sumVar = 0, sumPaid = 0, sumRem = 0;
+    for (int i = 0; i < report.orderRows.length; i++) {
+      final o = report.orderRows[i];
+      if (o.status == 'approved' || o.status == 'received') {
+        sumApp += o.approvedValue;
+        sumRec += o.receivedValue;
+        sumVar += o.varianceAmount;
+        sumPaid += o.linkedPaidAmount;
+        sumRem += o.remainingAmount;
+      }
+      final vals = [
+        '${i + 1}',
+        o.number,
+        o.supplierName,
+        PurchasesAccountingCalculator.orderStatusLabel(o.status),
+        o.createdAt != null ? _df.format(o.createdAt!.toLocal()) : '—',
+        '${o.linesCount}',
+        _money.format(o.approvedValue),
+        o.status == 'received' ? _money.format(o.receivedValue) : '—',
+        o.status == 'received' ? _money.format(o.varianceAmount) : '—',
+        _money.format(o.linkedPaidAmount),
+        _money.format(o.remainingAmount),
+      ];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 1 || c == 10,
+          bgHex: i.isEven ? '#FFFFFF' : _cAltRow,
+          hAlign: c == 2 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      sh.setRowHeight(row, 22);
+      row++;
+    }
+
+    final totVals = [
+      'Σ',
+      '${report.orderRows.length} فاتورة',
+      '',
+      '',
+      '',
+      '',
+      _money.format(sumApp),
+      _money.format(sumRec),
+      _money.format(sumVar),
+      _money.format(sumPaid),
+      _money.format(sumRem),
+    ];
+    for (int c = 0; c < totVals.length; c++) {
+      _styleCell(sh, col: c, row: row, value: totVals[c], bold: true, bgHex: _cTotalBg, border: true);
+    }
+  }
+
+  static void _fillItemCostAnalysisSheet(
+    Sheet sh,
+    PurchasesAccountingReport report,
+  ) {
+    final widths = [6.0, 28.0, 12.0, 12.0, 16.0, 16.0, 16.0, 16.0, 18.0, 14.0];
+    for (int i = 0; i < widths.length; i++) {
+      sh.setColumnWidth(i, widths[i]);
+    }
+
+    int row = 0;
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: widths.length - 1,
+      value: 'تحليل تكاليف وكميات الأصناف المشتراة (${_df.format(report.from)} — ${_df.format(report.to)})',
+      bold: true,
+      fontSize: 14,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 32,
+    );
+    row += 2;
+
+    final headers = [
+      'م',
+      'اسم الصنف',
+      'الوحدة',
+      'عدد الفواتير',
+      'إجمالي الكمية',
+      'متوسط التكلفة المرجح',
+      'أقل سعر وحدة',
+      'أعلى سعر وحدة',
+      'إجمالي الإنفاق (ر.س)',
+      'نسبة المساهمة %',
+    ];
+    for (int c = 0; c < headers.length; c++) {
+      _styleCell(sh, col: c, row: row, value: headers[c], bold: true, bgHex: _cHeaderBg, fgHex: _cHeaderFg, border: true);
+    }
+    sh.setRowHeight(row, 26);
+    row++;
+
+    double sumSpend = 0;
+    for (int i = 0; i < report.itemRows.length; i++) {
+      final it = report.itemRows[i];
+      sumSpend += it.totalSpend;
+      final vals = [
+        '${i + 1}',
+        it.itemName,
+        it.unit,
+        '${it.ordersCount}',
+        it.totalQty.toStringAsFixed(2),
+        _money.format(it.weightedAvgCost),
+        _money.format(it.minUnitCost),
+        _money.format(it.maxUnitCost),
+        _money.format(it.totalSpend),
+        '${it.spendSharePct.toStringAsFixed(1)}%',
+      ];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 1 || c == 8,
+          bgHex: i.isEven ? '#FFFFFF' : _cAltRow,
+          hAlign: c == 1 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      sh.setRowHeight(row, 22);
+      row++;
+    }
+
+    final totVals = [
+      'Σ',
+      'إجمالي الأصناف (${report.itemRows.length})',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      _money.format(sumSpend),
+      '100.0%',
+    ];
+    for (int c = 0; c < totVals.length; c++) {
+      _styleCell(sh, col: c, row: row, value: totVals[c], bold: true, bgHex: _cTotalBg, border: true);
+    }
+  }
+
+  static void _fillPaymentsOutflowSheet(
+    Sheet sh,
+    PurchasesAccountingReport report, {
+    bool hideDateRange = false,
+  }) {
+    final widths = [6.0, 18.0, 24.0, 14.0, 16.0, 18.0, 16.0, 14.0, 28.0];
+    for (int i = 0; i < widths.length; i++) {
+      sh.setColumnWidth(i, widths[i]);
+    }
+
+    int row = 0;
+    _setMergedCell(
+      sh,
+      col: 0,
+      row: row,
+      toCol: widths.length - 1,
+      value: hideDateRange
+          ? 'سجل سندات الصرف للموردين — دايت كنج'
+          : 'سجل سندات الصرف والتدفقات النقدية للموردين (${_df.format(report.from)} — ${_df.format(report.to)})',
+      bold: true,
+      fontSize: 14,
+      bgHex: _cHeaderBg,
+      fgHex: _cHeaderFg,
+      rowHeight: 32,
+    );
+    row += 2;
+
+    final headers = [
+      'م',
+      'رقم السند',
+      'المورد',
+      'تاريخ السداد',
+      'وسيلة الدفع',
+      'رقم المرجع / الحوالة',
+      'رقم الفاتورة',
+      'الحالة',
+      'المبلغ (ر.س)',
+    ];
+    for (int c = 0; c < headers.length; c++) {
+      _styleCell(sh, col: c, row: row, value: headers[c], bold: true, bgHex: _cHeaderBg, fgHex: _cHeaderFg, border: true);
+    }
+    sh.setRowHeight(row, 26);
+    row++;
+
+    double sumPosted = 0;
+    int postedCnt = 0;
+    for (int i = 0; i < report.periodPayments.length; i++) {
+      final p = report.periodPayments[i];
+      final isCancelled = p['status'] == 'cancelled';
+      final amt = (p['amount'] as num?)?.toDouble() ?? 0.0;
+      if (!isCancelled) {
+        sumPosted += amt;
+        postedCnt++;
+      }
+      final vals = [
+        '${i + 1}',
+        (p['voucher_number'] as String?) ?? '—',
+        (p['supplier_name'] as String?) ?? '—',
+        (p['payment_date'] as String?) ?? '—',
+        PurchasesAccountingCalculator.paymentMethodLabel(
+          (p['payment_method'] as String?) ?? 'cash',
+        ),
+        (p['reference_number'] as String?) ?? '—',
+        (p['order_number'] as String?) ?? '—',
+        isCancelled ? 'ملغى' : 'معتمد',
+        _money.format(amt),
+      ];
+      for (int c = 0; c < vals.length; c++) {
+        _styleCell(
+          sh,
+          col: c,
+          row: row,
+          value: vals[c],
+          bold: c == 1 || c == 8,
+          bgHex: i.isEven ? '#FFFFFF' : _cAltRow,
+          fgHex: isCancelled ? '#B71C1C' : '#2A2E3D',
+          hAlign: c == 2 ? HorizontalAlign.Right : HorizontalAlign.Center,
+          border: true,
+        );
+      }
+      sh.setRowHeight(row, 22);
+      row++;
+    }
+
+    final totVals = [
+      'Σ',
+      '$postedCnt سند معتمد',
+      '',
+      '',
+      '',
+      '',
+      '',
+      'الصافي المعتمد',
+      _money.format(sumPosted),
+    ];
+    for (int c = 0; c < totVals.length; c++) {
+      _styleCell(sh, col: c, row: row, value: totVals[c], bold: true, bgHex: _cTotalBg, border: true);
+    }
   }
 
   // ── أدوات تنسيق الخلايا ───────────────────────────────────────

@@ -211,6 +211,17 @@ class ComprehensiveReportsExcelService {
     ], bgHex: isProfit ? _cProfitBg : _cLossBg, fgHex: isProfit ? _cProfitFg : _cLossFg, bold: true);
     row += 2;
 
+    int secNum = 2;
+    String arabicSec(int n) => switch (n) {
+      1 => '١',
+      2 => '٢',
+      3 => '٣',
+      4 => '٤',
+      5 => '٥',
+      6 => '٦',
+      _ => '$n',
+    };
+
     // ── إذا كان تقرير الشركة، نعرض جدول مبيعات الفروع ───────────────
     if (isCompany && byBranchSales != null && byBranchSales.isNotEmpty) {
       _setMergedCell(
@@ -218,7 +229,7 @@ class ComprehensiveReportsExcelService {
         col: 0,
         row: row,
         toCol: 6,
-        text: '٢. توزيع مبيعات فروع الشركة ومساهمتها',
+        text: '${arabicSec(secNum++)}. توزيع مبيعات فروع الشركة ومساهمتها',
         fontSize: 13,
         bold: true,
         bgHex: _cHeaderBg,
@@ -276,7 +287,7 @@ class ComprehensiveReportsExcelService {
       col: 0,
       row: row,
       toCol: 6,
-      text: '٢. تفصيل المبيعات وطرق التحصيل',
+      text: '${arabicSec(secNum++)}. تفصيل المبيعات وطرق التحصيل',
       fontSize: 13,
       bold: true,
       bgHex: _cHeaderBg,
@@ -298,7 +309,7 @@ class ComprehensiveReportsExcelService {
     final cashSales = (sales['cash'] as num?)?.toDouble() ?? 0.0;
     final cardSales = (sales['card'] as num?)?.toDouble() ?? 0.0;
     final salesCount = (sales['count'] as num?)?.toInt() ?? 0;
-    final salesTax = (sales['tax'] as num?)?.toDouble() ?? 0.0;
+    final salesTax = ((sales['tax'] ?? sales['vat_amount']) as num?)?.toDouble() ?? 0.0;
 
     _writeRow(sh, row, [
       '1',
@@ -352,7 +363,7 @@ class ComprehensiveReportsExcelService {
         col: 0,
         row: row,
         toCol: 6,
-        text: '٣. تفصيل المصروفات التشغيلية حسب البند',
+        text: '${arabicSec(secNum++)}. تفصيل المصروفات التشغيلية حسب البند',
         fontSize: 13,
         bold: true,
         bgHex: _cHeaderBg,
@@ -407,7 +418,7 @@ class ComprehensiveReportsExcelService {
         col: 0,
         row: row,
         toCol: 6,
-        text: '٤. سجل طلبيات الفرع المسحوبة من المستودع الرئيسي بقيمتها المالية',
+        text: '${arabicSec(secNum++)}. سجل طلبيات الفرع المسحوبة من المستودع الرئيسي بقيمتها المالية',
         fontSize: 13,
         bold: true,
         bgHex: _cHeaderBg,

@@ -28,12 +28,15 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
   final timeStr =
       '${data.dateTime.hour.toString().padLeft(2, '0')}:${data.dateTime.minute.toString().padLeft(2, '0')}';
 
-  // حجم الورق: رول 80مم مع هوامش صغيرة (4mm يسار/يمين) لتفادي القص
-  final pageFormat = PdfPageFormat.roll80.copyWith(
-    marginLeft: 4 * PdfPageFormat.mm,
-    marginRight: 4 * PdfPageFormat.mm,
+  // حجم الورق: العرض الفعلي القابل للطباعة على رول 80مم هو 72مم (رأس الطباعة)
+  // نترك هامشاً يمينياً أكبر قليلاً (4.5مم) ويسارياً (2.5مم) لمنع قص الحافة اليمنى للنصوص العربية.
+  final pageFormat = PdfPageFormat(
+    72 * PdfPageFormat.mm,
+    double.infinity,
+    marginLeft: 2.5 * PdfPageFormat.mm,
+    marginRight: 4.5 * PdfPageFormat.mm,
     marginTop: 4 * PdfPageFormat.mm,
-    marginBottom: 4 * PdfPageFormat.mm,
+    marginBottom: 6 * PdfPageFormat.mm,
   );
 
   pdf.addPage(
@@ -101,38 +104,51 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
             pw.SizedBox(height: 6),
 
             // ── 5. جدول الأصناف ─────────────────────────────────────────────
-            // Header
+            // Header — عروض ثابتة بالـ mm + فراغات بين الأعمدة
+            // العرض الكلي القابل للطباعة ≈ 65mm (72 - 4.5 - 2.5)
+            // الصنف: ما تبقّى | الكمية: 11mm | السعر: 12mm | الإجمالي: 14mm
+            // فراغ 2mm بين كل عمودين = 3 × 2 = 6mm إجمالي فراغات
             pw.Row(
               children: [
                 pw.Expanded(
-                  flex: 4,
                   child: pw.Text(
                     'الصنف',
+                    maxLines: 1,
+                    softWrap: false,
                     style: pw.TextStyle(font: boldFont, fontSize: 9),
                   ),
                 ),
-                pw.Expanded(
-                  flex: 1,
+                pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                pw.SizedBox(
+                  width: 11 * PdfPageFormat.mm,
                   child: pw.Text(
                     'الكمية',
-                    style: pw.TextStyle(font: boldFont, fontSize: 9),
+                    maxLines: 1,
+                    softWrap: false,
                     textAlign: pw.TextAlign.center,
+                    style: pw.TextStyle(font: boldFont, fontSize: 9),
                   ),
                 ),
-                pw.Expanded(
-                  flex: 2,
+                pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                pw.SizedBox(
+                  width: 12 * PdfPageFormat.mm,
                   child: pw.Text(
                     'السعر',
-                    style: pw.TextStyle(font: boldFont, fontSize: 9),
+                    maxLines: 1,
+                    softWrap: false,
                     textAlign: pw.TextAlign.left,
+                    style: pw.TextStyle(font: boldFont, fontSize: 9),
                   ),
                 ),
-                pw.Expanded(
-                  flex: 2,
+                pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                pw.SizedBox(
+                  width: 14 * PdfPageFormat.mm,
                   child: pw.Text(
                     'الإجمالي',
-                    style: pw.TextStyle(font: boldFont, fontSize: 9),
+                    maxLines: 1,
+                    softWrap: false,
                     textAlign: pw.TextAlign.left,
+                    style: pw.TextStyle(font: boldFont, fontSize: 9),
                   ),
                 ),
               ],
@@ -141,7 +157,7 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
             pw.Divider(thickness: 0.5),
             pw.SizedBox(height: 4),
 
-            // Rows
+            // Rows — نفس العروض الثابتة بالضبط لمحاذاة صحيحة مع الـ header
             ...data.items.map((item) {
               return pw.Padding(
                 padding: const pw.EdgeInsets.symmetric(vertical: 2),
@@ -149,7 +165,6 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
                     pw.Expanded(
-                      flex: 4,
                       child: pw.Text(
                         item.isPackage && !item.name.contains('باقة')
                             ? '${item.name} (باقة)'
@@ -157,24 +172,27 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
                         style: pw.TextStyle(font: font, fontSize: 9),
                       ),
                     ),
-                    pw.Expanded(
-                      flex: 1,
+                    pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                    pw.SizedBox(
+                      width: 11 * PdfPageFormat.mm,
                       child: pw.Text(
                         item.quantity.toString(),
                         style: pw.TextStyle(font: font, fontSize: 9),
                         textAlign: pw.TextAlign.center,
                       ),
                     ),
-                    pw.Expanded(
-                      flex: 2,
+                    pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                    pw.SizedBox(
+                      width: 12 * PdfPageFormat.mm,
                       child: pw.Text(
                         item.unitPrice.toStringAsFixed(2),
                         style: pw.TextStyle(font: font, fontSize: 9),
                         textAlign: pw.TextAlign.left,
                       ),
                     ),
-                    pw.Expanded(
-                      flex: 2,
+                    pw.SizedBox(width: 2 * PdfPageFormat.mm),
+                    pw.SizedBox(
+                      width: 14 * PdfPageFormat.mm,
                       child: pw.Text(
                         item.totalPrice.toStringAsFixed(2),
                         style: pw.TextStyle(font: font, fontSize: 9),
@@ -210,7 +228,7 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
               label: 'الإجمالي النهائي:',
               value: '${data.grandTotal.toStringAsFixed(2)} ر.س',
               font: boldFont,
-              fontSize: 14,
+              fontSize: 12.5,
             ),
             if (data.vatAmount > 0) ...[
               pw.SizedBox(height: 2),
@@ -234,6 +252,38 @@ Future<Uint8List> buildInvoicePdf(InvoiceData data) async {
                 font: boldFont,
                 fontSize: 10,
               ),
+              if ((data.cashAmount ?? 0) > 0 && (data.cardAmount ?? 0) > 0) ...[
+                pw.SizedBox(height: 2),
+                _buildTotalRow(
+                  label: 'المدفوع كاش:',
+                  value: '${data.cashAmount!.toStringAsFixed(2)} ر.س',
+                  font: font,
+                  fontSize: 9,
+                ),
+                pw.SizedBox(height: 2),
+                _buildTotalRow(
+                  label: 'المدفوع شبكة:',
+                  value: '${data.cardAmount!.toStringAsFixed(2)} ر.س',
+                  font: font,
+                  fontSize: 9,
+                ),
+              ] else if ((data.changeAmount ?? 0) > 0 &&
+                  data.paidAmount != null) ...[
+                pw.SizedBox(height: 2),
+                _buildTotalRow(
+                  label: 'المبلغ المستلم:',
+                  value: '${data.paidAmount!.toStringAsFixed(2)} ر.س',
+                  font: font,
+                  fontSize: 9,
+                ),
+                pw.SizedBox(height: 2),
+                _buildTotalRow(
+                  label: 'الباقي للعميل:',
+                  value: '${data.changeAmount!.toStringAsFixed(2)} ر.س',
+                  font: boldFont,
+                  fontSize: 9,
+                ),
+              ],
             ],
             pw.SizedBox(height: 10),
 

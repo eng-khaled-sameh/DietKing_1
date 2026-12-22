@@ -180,22 +180,30 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
   }
 
 
-  // ── Computed KPIs ─────────────────────────────────────────────────────────────
-  double get _totalVat => _expenses.fold(
+  // ── Computed KPIs (تستثني الفواتير المرفوضة حفاظاً على الدقة المحاسبية) ──
+  bool _isCashExpense(Map<String, dynamic> e) {
+    final m = (e['payment_method'] as String? ?? '').toLowerCase();
+    return m.contains('cash') || m.contains('كاش') || m.contains('نقد');
+  }
+
+  Iterable<Map<String, dynamic>> get _effectiveExpenses =>
+      _expenses.where((e) => _resolveExpenseStatus(e) != 'rejected');
+
+  double get _totalVat => _effectiveExpenses.fold(
     0.0,
     (s, e) => s + ((e['vat_amount'] as num?)?.toDouble() ?? 0),
   );
-  double get _totalNet => _expenses.fold(
+  double get _totalNet => _effectiveExpenses.fold(
     0.0,
     (s, e) => s + ((e['total'] as num?)?.toDouble() ?? 0),
   );
-  double get _totalCash => _expenses
-      .where((e) => e['payment_method'] == 'cash')
+  double get _totalCash => _effectiveExpenses
+      .where(_isCashExpense)
       .fold(0.0, (s, e) => s + ((e['total'] as num?)?.toDouble() ?? 0));
 
   Map<String, double> get _byCategory {
     final m = <String, double>{};
-    for (final e in _expenses) {
+    for (final e in _effectiveExpenses) {
       final cat = e['category'] as String? ?? 'أخرى';
       m[cat] = (m[cat] ?? 0) + ((e['total'] as num?)?.toDouble() ?? 0);
     }

@@ -1295,29 +1295,29 @@ class _ReviewAuditDialogState extends State<_ReviewAuditDialog> {
 
               Material(
                 color: Colors.transparent,
-                child: Column(
-                  children: [
-                    RadioListTile<bool>(
-                      value: false,
-                      groupValue: _applyDeduction,
-                      activeColor: const Color(0xFF10B981),
-                      title: Text(
-                        'اعتماد الجرد دون تطبيق أي خصومات (الفروقات مقبولة أو مسواة)',
-                        style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white),
+                child: RadioGroup<bool>(
+                  groupValue: _applyDeduction,
+                  onChanged: (val) => setState(() => _applyDeduction = val!),
+                  child: Column(
+                    children: [
+                      RadioListTile<bool>(
+                        value: false,
+                        activeColor: const Color(0xFF10B981),
+                        title: Text(
+                          'اعتماد الجرد دون تطبيق أي خصومات (الفروقات مقبولة أو مسواة)',
+                          style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white),
+                        ),
                       ),
-                      onChanged: (val) => setState(() => _applyDeduction = val!),
-                    ),
-                    RadioListTile<bool>(
-                      value: true,
-                      groupValue: _applyDeduction,
-                      activeColor: const Color(0xFFEF4444),
-                      title: Text(
-                        'اعتماد الجرد وتحديد خصم لعمال المطبخ / المخزون وإرساله لـ HR',
-                        style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white, fontWeight: FontWeight.bold),
+                      RadioListTile<bool>(
+                        value: true,
+                        activeColor: const Color(0xFFEF4444),
+                        title: Text(
+                          'اعتماد الجرد وتحديد خصم لعمال المطبخ / المخزون وإرساله لـ HR',
+                          style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
                       ),
-                      onChanged: (val) => setState(() => _applyDeduction = val!),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -1411,7 +1411,8 @@ class _ReviewAuditDialogState extends State<_ReviewAuditDialog> {
                         )
                       else
                         DropdownButtonFormField<String>(
-                          value: _selectedEmployeeId,
+                          key: ValueKey(_selectedEmployeeId),
+                          initialValue: _selectedEmployeeId,
                           dropdownColor: const Color(0xFF1E293B),
                           style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white),
                           decoration: const InputDecoration(
@@ -1788,7 +1789,7 @@ class _NewStocktakeDialogState extends State<_NewStocktakeDialog> {
           Expanded(
             flex: 3,
             child: DropdownButtonFormField<String>(
-              value: row.itemId,
+              initialValue: row.itemId,
               dropdownColor: const Color(0xFF1E293B),
               style: GoogleFonts.ibmPlexSansArabic(fontSize: 12, color: Colors.white),
               decoration: const InputDecoration(
